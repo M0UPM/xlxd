@@ -283,12 +283,14 @@ CTuning CConfig::GetTuning(void) const
     tuning.fToPcm[CODEC_AMBE2PLUS] = m_Values.at("DMR_TO_PCM");
     tuning.fToPcm[CODEC_CODEC2] = m_Values.at("M17_TO_PCM");
     tuning.fToPcm[CODEC_IMBE] = m_Values.at("P25_TO_PCM");
+    tuning.fToPcm[CODEC_ACELP] = 0.0f;                  // TETRA (Brew); 0 dB default
 
     tuning.fFromPcm[CODEC_NONE] = 0.0f;
     tuning.fFromPcm[CODEC_AMBEPLUS] = m_Values.at("PCM_TO_DSTAR");
     tuning.fFromPcm[CODEC_AMBE2PLUS] = m_Values.at("PCM_TO_DMR");
     tuning.fFromPcm[CODEC_CODEC2] = m_Values.at("PCM_TO_M17");
     tuning.fFromPcm[CODEC_IMBE] = m_Values.at("PCM_TO_P25");
+    tuning.fFromPcm[CODEC_ACELP] = 0.0f;                // TETRA (Brew); 0 dB default
 
     tuning.bUseAgc = (m_Values.at("USE_AGC") != 0.0f);
     tuning.fAgcTarget = m_Values.at("AGC_TARGET");

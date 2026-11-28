@@ -74,7 +74,8 @@
 #define CODEC_AMBE2PLUS                 2
 #define CODEC_CODEC2                    3
 #define CODEC_IMBE                      4
-#define NB_OF_CODECS                    5                                   // CODEC_NONE to CODEC_IMBE
+#define CODEC_ACELP                     5                                   // TETRA (Brew)
+#define NB_OF_CODECS                    6                                   // CODEC_NONE to CODEC_ACELP
 
 // Frame sizes --------------------------------------------------
 #define AMBE_FRAME_SIZE                 9

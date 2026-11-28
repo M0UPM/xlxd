@@ -74,6 +74,8 @@ CStream::CStream()
     m_pSignalProcessor = NULL;
     m_pImbeEncoder = NULL;
     m_pImbeDecoder = NULL;
+    m_pAcelpDecoder = NULL;
+    m_nAcelpReframe = 0;
     m_pCodec2Encoder = NULL;
     m_pStagedPacket = NULL;
     m_LastActivity.Now();
@@ -103,6 +105,8 @@ CStream::CStream(uint16 uiId, const CCallsign &Callsign, const CIp &Ip, uint8 ui
     m_pSignalProcessor = NULL;
     m_pImbeEncoder = NULL;
     m_pImbeDecoder = NULL;
+    m_pAcelpDecoder = NULL;
+    m_nAcelpReframe = 0;
     m_pCodec2Encoder = NULL;
     m_LastActivity.Now();
     m_iTotalPackets = 0;
@@ -224,8 +228,51 @@ bool CStream::Init(uint16 uiPort)
                 if (m_EncoderChannel2 != NULL) { m_EncoderChannel2->Close(); m_EncoderChannel2 = NULL; }
                 delete m_pImbeDecoder;
                 m_pImbeDecoder = NULL;
+    m_pAcelpDecoder = NULL;
+    m_nAcelpReframe = 0;
                 delete m_pCodec2Encoder;
                 m_pCodec2Encoder = NULL;
+            }
+        }
+        else if (m_uiCodecIn == CODEC_ACELP)
+        {
+            // ACELP (TETRA/Brew) input mode: software ETSI decode -> PCM ->
+            // hardware encode (AMBE+ & AMBE2+). Mirrors the IMBE path; the ETSI
+            // codec is 30ms/240-sample, reframed to 20ms/160 for the encoders.
+            m_pAcelpDecoder = new CAcelpCodec();
+            m_pAcelpDecoder->InitDecoder();
+            m_nAcelpReframe = 0;
+
+            m_EncoderChannel1 = g_Vocodecs.OpenEncoderChannel(m_uiCodecOut1);
+            m_EncoderChannel2 = g_Vocodecs.OpenEncoderChannel(m_uiCodecOut2);
+
+            ok = (m_EncoderChannel1 != NULL) && (m_EncoderChannel2 != NULL);
+
+            if ( ok )
+            {
+                m_uiPort = uiPort;
+                m_pSignalProcessor = new CSignalProcessor(CODEC_ACELP);
+
+                std::cout << "ACELP input mode: software decode (ETSI TETRA) -> hardware encode (AMBE+ & AMBE2+)" << std::endl;
+                std::cout << "  Encoder ch1 (D-Star): in=" << m_EncoderChannel1->GetChannelIn()
+                          << " out=" << m_EncoderChannel1->GetChannelOut()
+                          << " codecOut=" << (int)m_EncoderChannel1->GetCodecOut() << std::endl;
+                std::cout << "  Encoder ch2 (DMR):    in=" << m_EncoderChannel2->GetChannelIn()
+                          << " out=" << m_EncoderChannel2->GetChannelOut()
+                          << " codecOut=" << (int)m_EncoderChannel2->GetCodecOut() << std::endl;
+
+                m_pThread = new std::thread(CStream::Thread, this);
+                m_LastActivity.Now();
+                m_iTotalPackets = 0;
+                m_iLostPackets = 0;
+            }
+            else
+            {
+                std::cout << "Error opening stream : no suitable encoder channels available for ACELP input" << std::endl;
+                if (m_EncoderChannel1 != NULL) { m_EncoderChannel1->Close(); m_EncoderChannel1 = NULL; }
+                if (m_EncoderChannel2 != NULL) { m_EncoderChannel2->Close(); m_EncoderChannel2 = NULL; }
+                delete m_pAcelpDecoder;
+                m_pAcelpDecoder = NULL;
             }
         }
         else
@@ -517,6 +564,10 @@ void CStream::Task(void)
     else if (m_uiCodecIn == CODEC_IMBE)
     {
         TaskImbeInput();
+    }
+    else if (m_uiCodecIn == CODEC_ACELP)
+    {
+        TaskAcelpInput();
     }
     else
     {
@@ -877,6 +928,117 @@ void CStream::TaskImbeInput(void)
             ready = true;
         }
     } while (ready);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// ACELP (TETRA/Brew) input: software ETSI decode -> PCM -> hardware AMBE encode.
+// The ETSI codec emits 240-sample (30ms) frames; the encoder path consumes
+// 160-sample (20ms) frames, so decoded PCM is buffered and re-emitted in 160s.
+
+void CStream::TaskAcelpInput(void)
+{
+    CBuffer     Buffer;
+    CIp         Ip;
+    uint8       uiPid;
+    int16_t     serial[ACELP_SERIAL_SIZE];
+    int16_t     pcm240[ACELP_PCM_FRAME];
+
+    // anything coming in from the Brew/TETRA client ?
+    if ( m_Socket.Receive(&Buffer, &Ip, 1) != -1 )
+    {
+        if ( IsValidAcelpFramePacket(Buffer, &uiPid, serial) )
+        {
+            m_LastActivity.Now();
+            m_iTotalPackets++;
+
+            // software decode ACELP -> 240 samples PCM
+            m_pAcelpDecoder->Decode(serial, pcm240);
+
+            // append to the reframing buffer
+            if ( m_nAcelpReframe + ACELP_PCM_FRAME <= (int)(sizeof(m_AcelpReframe)/sizeof(int16_t)) )
+            {
+                ::memcpy(&m_AcelpReframe[m_nAcelpReframe], pcm240, ACELP_PCM_FRAME * sizeof(int16_t));
+                m_nAcelpReframe += ACELP_PCM_FRAME;
+            }
+
+            // emit as many 160-sample frames as are now buffered
+            while ( m_nAcelpReframe >= 160 )
+            {
+                int16_t pcm160[160];
+                ::memcpy(pcm160, m_AcelpReframe, 160 * sizeof(int16_t));
+                // shift the remainder down
+                m_nAcelpReframe -= 160;
+                ::memmove(m_AcelpReframe, &m_AcelpReframe[160], m_nAcelpReframe * sizeof(int16_t));
+
+                // PCM -> big-endian bytes, through decode gain/filter/AGC
+                uint8 pcmBytes[320];
+                PcmToBytes(pcm160, pcmBytes);
+                m_pSignalProcessor->Process(pcmBytes, 320);
+
+                // PID preservation into both encoder FIFOs
+                m_EncoderChannel1->PushPid(uiPid);
+                m_EncoderChannel2->PushPid(uiPid);
+
+                // push PCM to the two hardware AMBE encoder channels
+                PushEncoderPcm(m_EncoderChannel1, m_uiCodecOut1, pcmBytes);
+                PushEncoderPcm(m_EncoderChannel2, m_uiCodecOut2, pcmBytes);
+            }
+        }
+    }
+
+    // collect encoded AMBE from both hardware channels and emit
+    bool ready;
+    do {
+        ready = false;
+        bool q1has, q2has;
+        {
+            CPacketQueue *q = m_EncoderChannel1->GetPacketQueueOut();
+            q1has = !q->empty();
+            m_EncoderChannel1->ReleasePacketQueueOut();
+        }
+        {
+            CPacketQueue *q = m_EncoderChannel2->GetPacketQueueOut();
+            q2has = !q->empty();
+            m_EncoderChannel2->ReleasePacketQueueOut();
+        }
+        if ( q1has && q2has )
+        {
+            CAmbePacket *packet1;
+            {
+                CPacketQueue *q = m_EncoderChannel1->GetPacketQueueOut();
+                packet1 = (CAmbePacket *)q->front(); q->pop();
+                m_EncoderChannel1->ReleasePacketQueueOut();
+            }
+            CAmbePacket *packet2;
+            {
+                CPacketQueue *q = m_EncoderChannel2->GetPacketQueueOut();
+                packet2 = (CAmbePacket *)q->front(); q->pop();
+                m_EncoderChannel2->ReleasePacketQueueOut();
+            }
+
+            // build the outgoing DV frame: AMBE+ (ch1) and AMBE2+ (ch2)
+            uint8 Codec2[CODEC2_FRAME_SIZE]; ::memset(Codec2, 0, CODEC2_FRAME_SIZE);
+            uint8 Imbe[IMBE_FRAME_SIZE];     ::memset(Imbe, 0, IMBE_FRAME_SIZE);
+            EncodeDvFramePacket(&Buffer, packet1->GetPid(), packet2->GetAmbe(), Codec2, Imbe);
+            m_Socket.SendVoice(Buffer, m_Ip, m_uiPort);
+
+            delete packet1;
+            delete packet2;
+            ready = true;
+        }
+    } while (ready);
+}
+
+bool CStream::IsValidAcelpFramePacket(const CBuffer &Buffer, uint8 *pid, int16_t *serial)
+{
+    // Brew ACELP frame on the wire: [pid(1)] [138 x int16 LE serial soft-bits].
+    const int kBytes = 1 + ACELP_SERIAL_SIZE * 2;
+    if ( Buffer.size() < kBytes ) return false;
+    const uint8 *d = Buffer.data();
+    *pid = d[0];
+    for ( int i = 0; i < ACELP_SERIAL_SIZE; i++ )
+        serial[i] = (int16_t)(d[1 + i*2] | (d[1 + i*2 + 1] << 8));
+    return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////

@@ -34,6 +34,7 @@
 #include "csignalprocessor.h"
 #include "codec2/codec2.h"
 #include "imbe/imbe_vocoder.h"
+#include "cacelpcodec.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // class
@@ -82,6 +83,8 @@ protected:
 
     // IMBE input handling
     void TaskImbeInput(void);
+    void TaskAcelpInput(void);
+    bool IsValidAcelpFramePacket(const CBuffer &, uint8 *, int16_t *);
 
     // Codec2 and IMBE input: PCM to the hardware encoders
     void PushEncoderPcm(CVocodecChannel *, uint8 uiCodecOut, const uint8 *pcmBytes);
@@ -109,6 +112,13 @@ protected:
     imbe_vocoder    *m_pImbeDecoder;     // Software IMBE decoder
     CCodec2         *m_pCodec2Encoder;   // Software Codec2 encoder for IMBE input
     std::queue<std::vector<uint8>> m_Codec2Queue;  // Queue for Codec2 data in IMBE input mode
+
+    // ACELP (TETRA/Brew) input mode: software ACELP decoder -> PCM -> hardware AMBE.
+    // ETSI codec frames are 240 samples (30ms); the encoder path works in 160-sample
+    // (20ms) units, so decoded PCM is buffered and re-emitted in 160-sample chunks.
+    CAcelpCodec     *m_pAcelpDecoder;              // Software ACELP (ETSI) decoder
+    int16_t          m_AcelpReframe[480];          // reframing buffer (<=2 ETSI frames)
+    int              m_nAcelpReframe;              // samples currently buffered
 
     // Atomic counters for software queue sizes (for thread-safe drain checks in Close())
     std::atomic<int> m_nImbeQueueSize;

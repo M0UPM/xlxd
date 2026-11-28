@@ -1,0 +1,11 @@
+# ETSI EN 300 395-2 reference source — fetched at build time, NOT committed
+# (ETSI copyright, not redistributable). Run fetch-etsi-codec.sh to obtain.
+*.c
+*.h
+*.tab
+*.zip
+.etsi_tmp/
+# ...but DO keep our own files in this directory:
+!fetch-etsi-codec.sh
+!codec.diff
+!.gitignore

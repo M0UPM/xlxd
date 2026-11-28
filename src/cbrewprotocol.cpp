@@ -1,0 +1,529 @@
+//
+//  cbrewprotocol.cpp
+//  xlxd
+//
+//  Created for Brew (TETRA/TetraPack) reflector server support
+//
+// ----------------------------------------------------------------------------
+//    This file is part of xlxd.
+//
+//    xlxd is free software: you can redistribute it and/or modify
+//    it under the terms of the GNU General Public License as published by
+//    the Free Software Foundation, either version 3 of the License, or
+//    (at your option) any later version.
+//
+//    xlxd is distributed in the hope that it will be useful,
+//    but WITHOUT ANY WARRANTY; without even the implied warranty of
+//    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//    GNU General Public License for more details.
+//
+//    You should have received a copy of the GNU General Public License
+//    along with xlxd.  If not, see <http://www.gnu.org/licenses/>.
+// ----------------------------------------------------------------------------
+
+#include "main.h"
+#include <iostream>
+#include "cbrewprotocol.h"
+#include "creflector.h"
+#include "cbrewpeerclient.h"
+
+////////////////////////////////////////////////////////////////////////////////////////
+// constructor
+
+CBrewProtocol::CBrewProtocol()
+{
+    m_uiServerVersion = BREW_SERVER_VERSION;
+    for (int i = 0; i < NB_OF_MODULES; i++)
+    {
+        m_StreamsCache[i].m_uiFrameCount = 0;
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// initialization
+
+bool CBrewProtocol::Init(void)
+{
+    bool ok;
+
+    // base class
+    ok = CProtocol::Init();
+
+    // update the reflector callsign
+    m_ReflectorCallsign.PatchCallsign(0, (const uint8 *)"BRW", 3);
+
+    // Brew is a WebSocket SERVER, not a UDP peer. Open the WS listener.
+    // (WsServerOpen is stubbed for now — returns true so init succeeds; the
+    //  real WebSocket+TLS+Digest server is the next milestone.)
+    ok &= WsServerOpen(BREW_DEFAULT_PORT);
+
+    m_LastKeepaliveTime.Now();
+
+    if ( ok )
+    {
+        std::cout << "Brew protocol initialized (WebSocket server, Brew v"
+                  << (int)m_uiServerVersion << ")" << std::endl;
+    }
+    return ok;
+}
+
+void CBrewProtocol::Close(void)
+{
+    WsServerClose();
+    CProtocol::Close();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// GSSI <-> module: DMR 4000-block convention (overrides base A..Z = 1..26)
+
+char CBrewProtocol::DmrDstIdToModule(uint32 gssi) const
+{
+    // 4001 -> 'A', 4002 -> 'B', ... 4026 -> 'Z'. 4000 and out-of-range -> none.
+    if ( gssi >= BREW_TG_FIRST_MODULE_TG &&
+         gssi <  BREW_TG_FIRST_MODULE_TG + (uint32)NB_OF_MODULES )
+    {
+        return (char)(gssi - BREW_TG_FIRST_MODULE_TG) + 'A';
+    }
+    return ' ';
+}
+
+uint32 CBrewProtocol::ModuleToDmrDestId(char module) const
+{
+    if ( module >= 'A' && module < 'A' + NB_OF_MODULES )
+    {
+        return BREW_TG_FIRST_MODULE_TG + (uint32)(module - 'A');
+    }
+    return 0;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// split-thread tasks (stubs — message loop filled in next milestone)
+
+void CBrewProtocol::RxTask(void)
+{
+    // Poll the WebSocket server: accepts new FlowStation connections, runs the
+    // HTTP Digest + upgrade handshake, and returns any complete inbound Brew
+    // binary messages. Dispatch each one.
+    std::vector<CBrewWsServer::Inbound> inbound;
+    m_WsServer.Poll(&inbound, 20 /*ms*/);
+    for (size_t i = 0; i < inbound.size(); i++)
+    {
+        OnBrewMessageIn(inbound[i].msg, inbound[i].ip);
+    }
+}
+
+void CBrewProtocol::TxTask(void)
+{
+    // Drain the reflector queue and fan voice out to affiliated Brew subscribers.
+    HandleQueue();
+    HandleKeepalives();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// WebSocket transport (stubs)
+
+bool CBrewProtocol::WsServerOpen(uint16 port)
+{
+    m_WsServer.SetRealm(BREW_SUBPROTOCOL);
+    m_WsServer.SetServerVersion(m_uiServerVersion);
+    // PoC credential — wire to the gatekeeper/registry for real auth later.
+    // With no credentials set, the server runs in open mode (no Digest).
+    // m_WsServer.SetCredential("2342927", "secret");
+    return m_WsServer.Open(port);
+}
+void CBrewProtocol::WsServerClose(void)             { m_WsServer.Close(); }
+bool CBrewProtocol::WsAcceptAndAuth(void)           { return false; }   // handled inside Poll()
+bool CBrewProtocol::WsReadMessage(const CIp &, CBuffer *)        { return false; }   // via Poll()
+bool CBrewProtocol::WsWriteMessage(const CIp &ip, const CBuffer &b)
+{
+    return m_WsServer.SendBinary(ip, b.data(), b.size());
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// Brew message dispatch (stubs)
+
+void CBrewProtocol::OnBrewMessageIn(const CBuffer &buf, const CIp &ip)
+{
+    if ( buf.size() < 2 ) return;
+    uint8 cls  = buf.data()[0];
+    uint8 type = buf.data()[1];
+    switch ( cls )
+    {
+    case BREW_CLASS_SUBSCRIBER:   OnSubscriberIn(type, buf, ip);  break;
+    case BREW_CLASS_CALL_CONTROL: OnCallControlIn(type, buf, ip); break;
+    case BREW_CLASS_FRAME:        OnFrameIn(type, buf, ip);       break;
+    case BREW_CLASS_SERVICE:      OnServiceIn(type, buf, ip);     break;
+    default: /* BREW_CLASS_ERROR or unknown */                   break;
+    }
+}
+
+// ── Subscriber control (0xf0): register / affiliate ──────────────────────────
+// Wire layout: [class,type] number(u32) time(u64) fraction(u32) groups(u32[])
+void CBrewProtocol::OnSubscriberIn(uint8 type, const CBuffer &buf, const CIp &ip)
+{
+    if ( buf.size() < BREW_SUBSCRIBER_MIN_LEN ) return;
+    const uint8 *d = buf.data();
+    uint32 issi = ReadU32LE(d + 2);
+
+    switch ( type )
+    {
+    case BREW_SUBSCRIBER_REGISTER:
+    case BREW_SUBSCRIBER_REREGISTER:
+        AddOrUpdateSubscriber(issi, ip);
+        std::cout << "[Brew] subscriber " << issi << " registered from "
+                  << (const char *)ip << std::endl;
+        break;
+
+    case BREW_SUBSCRIBER_DEREGISTER:
+        RemoveSubscriber(ip);
+        std::cout << "[Brew] subscriber " << issi << " deregistered" << std::endl;
+        break;
+
+    case BREW_SUBSCRIBER_AFFILIATE:
+    case BREW_SUBSCRIBER_DEAFFILIATE:
+    {
+        AddOrUpdateSubscriber(issi, ip);   // ensure present
+        std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+        CBrewSubscriber *s = FindSubscriberByIp(ip);
+        if ( s == NULL ) break;
+        // trailing u32 GSSIs start at offset 18
+        for ( size_t off = BREW_SUBSCRIBER_MIN_LEN; off + 4 <= buf.size(); off += 4 )
+        {
+            uint32 gssi = ReadU32LE(d + off);
+            // remove any existing entry first (idempotent)
+            for ( size_t i = 0; i < s->m_Groups.size(); )
+                if ( s->m_Groups[i] == gssi ) s->m_Groups.erase(s->m_Groups.begin()+i);
+                else i++;
+            if ( type == BREW_SUBSCRIBER_AFFILIATE )
+            {
+                s->m_Groups.push_back(gssi);
+                char mod = DmrDstIdToModule(gssi);
+                std::cout << "[Brew] " << issi << " affiliated GSSI " << gssi
+                          << " -> module " << (mod==' ' ? '-' : mod) << std::endl;
+            }
+            else
+            {
+                std::cout << "[Brew] " << issi << " deaffiliated GSSI " << gssi << std::endl;
+            }
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+// ── Call control (0xf1): byte1 = call_state, then UUID(16), then payload ──────
+void CBrewProtocol::OnCallControlIn(uint8 call_state, const CBuffer &buf, const CIp &ip)
+{
+    if ( buf.size() < 2 + BREW_UUID_LEN ) return;
+    switch ( call_state )
+    {
+    case BREW_CALL_GROUP_TX:   OnGroupTxIn(buf, ip);   break;
+    case BREW_CALL_GROUP_IDLE: OnGroupIdleIn(buf, ip); break;
+    // individual/circuit calls (SETUP/CONNECT) — later phase
+    default: break;
+    }
+}
+
+// ── Frame (0xf2): byte1 = frame_type, UUID(16), length_bits(u16), data[] ──────
+void CBrewProtocol::OnFrameIn(uint8 frame_type, const CBuffer &buf, const CIp &ip)
+{
+    if ( frame_type == BREW_FRAME_TRAFFIC_CHANNEL )
+        OnTrafficFrameIn(buf, ip);
+    // SDS (1/2), DTMF (3), packet data (4) — later
+}
+
+void CBrewProtocol::OnServiceIn(uint8 /*t*/, const CBuffer &, const CIp &) {} // RSSI JSON — optional
+
+// GROUP_TX payload (after [class,type]+UUID): source(u32) dest(u32=GSSI) prio access service(u16) [mnemonic]
+void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
+{
+    const size_t base = 2 + BREW_UUID_LEN;
+    if ( buf.size() < base + 8 ) return;
+    const uint8 *d = buf.data();
+    uint32 source = ReadU32LE(d + base);
+    uint32 gssi   = ReadU32LE(d + base + 4);
+    char   module = DmrDstIdToModule(gssi);
+
+    if ( module == ' ' )
+    {
+        std::cout << "[Brew] GROUP_TX GSSI " << gssi << " maps to no module — ignored" << std::endl;
+        return;
+    }
+    int iModId = g_Reflector.GetModuleIndex(module);
+    if ( iModId < 0 || iModId >= NB_OF_MODULES ) return;
+
+    // record the active talker/group for this module's outgoing cache
+    {
+        std::lock_guard<std::mutex> lock(m_StreamsCache[iModId].m_Mutex);
+        m_StreamsCache[iModId].m_uiSrcId = source;
+        m_StreamsCache[iModId].m_uiDstTg = gssi;
+        m_StreamsCache[iModId].m_uiFrameCount = 0;
+    }
+    // Ensure a reflector client exists for this Brew talker on the target module.
+    CCallsign talker;
+    {
+        char cs[16];
+        snprintf(cs, sizeof(cs), "%u", source);     // ISSI as callsign for now
+        talker = CCallsign(cs);
+    }
+
+    CClients *clients = g_Reflector.GetClients();
+    CClient  *client  = NULL;
+    int index = -1;
+    CClient  *c = NULL;
+    while ( (c = clients->FindNextClient(PROTOCOL_BREW, &index)) != NULL )
+    {
+        if ( c->IsPeer() && (c->GetIp() == ip) ) { client = c; break; }
+    }
+    if ( client == NULL )
+    {
+        // first traffic from this Brew peer: register a client on the module
+        CBrewPeerClient *nc = new CBrewPeerClient(talker, ip, module);
+        clients->AddClient(nc);
+        client = nc;
+        std::cout << "[Brew] registered client ISSI " << source
+                  << " on module " << module << std::endl;
+    }
+    else
+    {
+        client->SetReflectorModule(module);
+    }
+
+    // Open a stream if one isn't already open for this talker.
+    uint32 uiStreamId = IpToStreamId(ip);
+    CPacketStream *stream = GetStream((uint16)uiStreamId, &ip);
+    if ( stream == NULL )
+    {
+        CCallsign rpt1 = talker;             rpt1.SetModule(module);
+        CCallsign rpt2 = m_ReflectorCallsign; rpt2.SetModule('G');
+        CDvHeaderPacket *header =
+            new CDvHeaderPacket(talker, CCallsign("CQCQCQ"), rpt1, rpt2, uiStreamId, 0);
+        header->SetMySuffix("TETRA");
+
+        if ( (stream = g_Reflector.OpenStream(header, client)) != NULL )
+        {
+            m_Streams.push_back(stream);
+            std::cout << "[Brew] stream OPEN: ISSI " << source << " GSSI " << gssi
+                      << " on module " << module << std::endl;
+        }
+        else
+        {
+            delete header;
+        }
+    }
+    g_Reflector.ReleaseClients();
+}
+
+void CBrewProtocol::OnGroupIdleIn(const CBuffer &/*buf*/, const CIp &ip)
+{
+    // Close the stream opened for this Brew peer's talker.
+    uint32 uiStreamId = IpToStreamId(ip);
+    CPacketStream *stream = GetStream((uint16)uiStreamId, &ip);
+    if ( stream != NULL )
+    {
+        g_Reflector.CloseStream(stream);
+        // drop our handle
+        for ( size_t i = 0; i < m_Streams.size(); i++ )
+            if ( m_Streams[i] == stream ) { m_Streams.erase(m_Streams.begin()+i); break; }
+        std::cout << "[Brew] stream CLOSE (GROUP_IDLE) from " << (const char *)ip << std::endl;
+    }
+}
+
+// TRAFFIC_CHANNEL: UUID(16), length_bits(u16), ACELP data[]
+void CBrewProtocol::OnTrafficFrameIn(const CBuffer &buf, const CIp &ip)
+{
+    const size_t base = 2 + BREW_UUID_LEN;
+    if ( buf.size() < base + 2 ) return;
+    const uint8 *d = buf.data();
+    uint16 lengthBits = ReadU16LE(d + base);
+    size_t nbytes = (lengthBits + 7) / 8;
+    if ( buf.size() < base + 2 + nbytes ) return;
+    const uint8 *acelp = d + base + 2;
+
+    // Only push if a stream is open for this talker (GROUP_TX came first).
+    uint32 uiStreamId = IpToStreamId(ip);
+    CPacketStream *stream = GetStream((uint16)uiStreamId, &ip);
+    if ( stream == NULL ) return;
+
+    // Carry the ACELP payload in a CDvFramePacket tagged CODEC_ACELP. The
+    // transcode stage (ambed / in-process ETSI codec) consumes this to produce
+    // AMBE/other codecs for the listening modules. Until that stage is wired,
+    // the frame still flows to native-ACELP listeners (other Brew subscribers).
+    //
+    // CDvFramePacket(const uint8*, uint16 sid, uint8 pid, uint8 codec, uint8 subpkt)
+    CDvFramePacket *frame =
+        new CDvFramePacket(acelp, (uint16)uiStreamId, (uint8)0, (uint8)CODEC_ACELP, (uint8)0);
+    OnDvFramePacketIn(frame, &ip);
+}
+
+// Build + send a CALL_CONTROL GROUP_TX (0xf1/2) to a Brew subscriber.
+// Layout: [class,type] UUID(16) source(u32) dest(u32=GSSI) prio(u8) access(u8) service(u16)
+void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi)
+{
+    uint8 msg[2 + BREW_UUID_LEN + 12];
+    memset(msg, 0, sizeof(msg));
+    msg[0] = BREW_CLASS_CALL_CONTROL;
+    msg[1] = BREW_CALL_GROUP_TX;
+    // UUID left zero for the PoC (per-call UUID tracking is a later refinement)
+    size_t p = 2 + BREW_UUID_LEN;
+    WriteU32LE(msg + p, 0);          // source ISSI (reflector-origin: 0/CQ)
+    WriteU32LE(msg + p + 4, gssi);   // destination GSSI
+    msg[p + 8]  = 0;                 // priority
+    msg[p + 9]  = 0;                 // access
+    WriteU16LE(msg + p + 10, 0);     // speech service
+    m_WsServer.SendBinary(ip, msg, sizeof(msg));
+}
+
+// Build + send a TRAFFIC_CHANNEL (0xf2/0) ACELP frame to a Brew subscriber.
+// Layout: [class,type] UUID(16) length_bits(u16) data[]
+void CBrewProtocol::SendTrafficFrame(const CIp &ip, const uint8 *acelp, uint16 lengthBits)
+{
+    size_t nbytes = (lengthBits + 7) / 8;
+    std::vector<uint8> msg(2 + BREW_UUID_LEN + 2 + nbytes, 0);
+    msg[0] = BREW_CLASS_FRAME;
+    msg[1] = BREW_FRAME_TRAFFIC_CHANNEL;
+    size_t p = 2 + BREW_UUID_LEN;
+    WriteU16LE(msg.data() + p, lengthBits);
+    if ( acelp && nbytes ) memcpy(msg.data() + p + 2, acelp, nbytes);
+    m_WsServer.SendBinary(ip, msg.data(), msg.size());
+}
+
+// Build + send a GROUP_IDLE (0xf1/3) to end a talkspurt.
+void CBrewProtocol::SendGroupIdle(const CIp &ip, uint32 /*gssi*/, uint8 cause)
+{
+    uint8 msg[2 + BREW_UUID_LEN + 1];
+    memset(msg, 0, sizeof(msg));
+    msg[0] = BREW_CLASS_CALL_CONTROL;
+    msg[1] = BREW_CALL_GROUP_IDLE;
+    msg[2 + BREW_UUID_LEN] = cause;
+    m_WsServer.SendBinary(ip, msg, sizeof(msg));
+}
+
+// Return the WS peers affiliated to a given GSSI (for outbound fan-out).
+static void CollectAffiliated(std::vector<CBrewSubscriber> &subs, std::mutex &mx,
+                              uint32 gssi, std::vector<CIp> *out)
+{
+    std::lock_guard<std::mutex> lock(mx);
+    for ( size_t i = 0; i < subs.size(); i++ )
+        for ( size_t g = 0; g < subs[i].m_Groups.size(); g++ )
+            if ( subs[i].m_Groups[g] == gssi ) { out->push_back(subs[i].m_Ip); break; }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// subscriber/affiliation table
+
+CBrewSubscriber *CBrewProtocol::FindSubscriberByIp(const CIp &ip)
+{
+    for (size_t i = 0; i < m_Subscribers.size(); i++)
+        if ( m_Subscribers[i].m_Ip == ip ) return &m_Subscribers[i];
+    return NULL;
+}
+
+CBrewSubscriber *CBrewProtocol::FindSubscriberByIssi(uint32 issi)
+{
+    for (size_t i = 0; i < m_Subscribers.size(); i++)
+        if ( m_Subscribers[i].m_uiIssi == issi ) return &m_Subscribers[i];
+    return NULL;
+}
+
+void CBrewProtocol::AddOrUpdateSubscriber(uint32 issi, const CIp &ip)
+{
+    std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+    CBrewSubscriber *s = FindSubscriberByIp(ip);
+    if ( s == NULL )
+    {
+        CBrewSubscriber ns;
+        ns.m_uiIssi = issi;
+        ns.m_Ip = ip;
+        ns.m_LastHeard.Now();
+        m_Subscribers.push_back(ns);
+    }
+    else
+    {
+        s->m_uiIssi = issi;
+        s->m_LastHeard.Now();
+    }
+}
+
+void CBrewProtocol::RemoveSubscriber(const CIp &ip)
+{
+    std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+    for (size_t i = 0; i < m_Subscribers.size(); i++)
+    {
+        if ( m_Subscribers[i].m_Ip == ip )
+        {
+            m_Subscribers.erase(m_Subscribers.begin() + i);
+            return;
+        }
+    }
+}
+
+bool CBrewProtocol::IsAffiliated(const CIp &ip, uint32 gssi)
+{
+    std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+    CBrewSubscriber *s = FindSubscriberByIp(ip);
+    if ( s == NULL ) return false;
+    for (size_t i = 0; i < s->m_Groups.size(); i++)
+        if ( s->m_Groups[i] == gssi ) return true;
+    return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// queue / keepalive (stubs)
+
+// Reverse path: drain the reflector's queue of packets destined for Brew and
+// fan each out to the subscribers affiliated to that module's GSSI.
+//   DvHeader -> GROUP_TX (talkspurt start)
+//   DvFrame  -> TRAFFIC_CHANNEL (ACELP; transcoded from the source codec by the
+//               transcode stage — until wired, native-ACELP frames pass through)
+//   DvLastFrame -> GROUP_IDLE (talkspurt end)
+void CBrewProtocol::HandleQueue(void)
+{
+    m_Queue.Lock();
+    while ( !m_Queue.empty() )
+    {
+        CPacket *packet = m_Queue.front();
+        m_Queue.pop();
+
+        char   module = packet->GetModuleId();
+        uint32 gssi   = ModuleToDmrDestId(module);     // module -> GSSI (4000-block)
+        if ( gssi != 0 )
+        {
+            std::vector<CIp> targets;
+            CollectAffiliated(m_Subscribers, m_SubscribersMutex, gssi, &targets);
+
+            for ( size_t t = 0; t < targets.size(); t++ )
+            {
+                if ( packet->IsDvHeader() )
+                {
+                    SendGroupTx(targets[t], gssi);
+                }
+                else if ( packet->IsLastPacket() )
+                {
+                    SendGroupIdle(targets[t], gssi, 0);
+                }
+                else if ( packet->IsDvFrame() )
+                {
+                    // ACELP bytes for a native-ACELP (or transcoded) frame.
+                    // Codec selection/transcode happens upstream; here we ship
+                    // whatever ACELP payload the frame carries.
+                    CDvFramePacket *fp = (CDvFramePacket *)packet;
+                    const uint8 *acelp = fp->GetCodec2();   // generic codec buffer
+                    SendTrafficFrame(targets[t], acelp, 137 /*TETRA ACELP bits*/);
+                }
+            }
+        }
+        delete packet;
+    }
+    m_Queue.Unlock();
+}
+
+void CBrewProtocol::HandleKeepalives(void) {} // WS heartbeat handled in the transport
+
+uint32 CBrewProtocol::IpToStreamId(const CIp &ip) const
+{
+    // XOR port into the address so peers behind one NAT on different ports
+    // get distinct stream ids (same approach as P25/YSF).
+    return ip.GetAddr() ^ (uint32)MAKEDWORD(ip.GetPort(), ip.GetPort());
+}

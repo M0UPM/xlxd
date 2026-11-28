@@ -83,7 +83,7 @@
 #define MAX_REJECT_TRACKERS             4096                                // max tracked IPs for progressive ignore
 
 // protocols ---------------------------------------------------
-#define NB_OF_PROTOCOLS                 12
+#define NB_OF_PROTOCOLS                 13
 #define PROTOCOL_ANY                    -1
 #define PROTOCOL_NONE                   0
 #define PROTOCOL_DEXTRA                 1
@@ -98,6 +98,7 @@
 #define PROTOCOL_M17                    10
 #define PROTOCOL_NXDN                   11
 #define PROTOCOL_P25                    12
+#define PROTOCOL_BREW                   13                                  // TETRA/TetraPack
 
 // DExtra - timing matched to ircDDBGateway (10s poll, 60s timeout)
 #define DEXTRA_PORT                     30001                               // [ini] UDP port to listen on
@@ -209,6 +210,7 @@
 #define CODEC_AMBE2PLUS                 2                                   // DMR
 #define CODEC_CODEC2                    3                                   // M17
 #define CODEC_IMBE                      4                                   // P25
+#define CODEC_ACELP                     5                                   // TETRA (Brew)
 
 // transcoder packet sizes --------------------------------------
 #define AMBE_FRAME_SIZE                 9                                   // AMBE+/AMBE2+ frame
