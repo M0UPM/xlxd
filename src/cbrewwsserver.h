@@ -55,6 +55,7 @@ public:
     void SetCredential(const std::string &user, const std::string &pass)
         { m_Credentials[user] = pass; }
     void SetRealm(const std::string &realm) { m_Realm = realm; }
+    void SetPasswordless(bool v) { m_bPasswordless = v; }
     void SetServerVersion(uint8 v) { m_uiServerVersion = v; }
 
     // Poll: accept new connections, run handshakes, and collect any complete
@@ -90,6 +91,7 @@ protected:
     std::string                 m_Nonce;          // issued digest nonce
     uint8                       m_uiServerVersion;
     std::map<std::string,std::string> m_Credentials;  // user -> password
+    bool                        m_bPasswordless = true;  // challenge for ISSI, accept any password
     std::vector<CBrewWsConn>    m_Conns;
 };
 

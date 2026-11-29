@@ -128,7 +128,8 @@ bool CBrewProtocol::WsServerOpen(uint16 port)
     m_WsServer.SetServerVersion(m_uiServerVersion);
     // PoC credential — wire to the gatekeeper/registry for real auth later.
     // With no credentials set, the server runs in open mode (no Digest).
-    // m_WsServer.SetCredential("2342927", "secret");
+    // passwordless: Brew challenges for identity (ISSI) but accepts any password
+    m_WsServer.SetPasswordless(true);
     return m_WsServer.Open(port);
 }
 void CBrewProtocol::WsServerClose(void)             { m_WsServer.Close(); }

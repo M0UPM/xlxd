@@ -187,6 +187,14 @@ bool CBrewWsServer::VerifyDigest(const std::string &authHeader,
     std::string nc    = DigestField(authHeader, "nc");
     std::string cnon  = DigestField(authHeader, "cnonce");
 
+    // Passwordless reflector mode: accept any ISSI that presents a well-formed
+    // Digest header; identity (username) is trusted, the password is not checked.
+    if (m_bPasswordless) {
+        if (user.empty()) return false;
+        if (userOut) *userOut = user;
+        return true;
+    }
+
     auto it = m_Credentials.find(user);
     if (it == m_Credentials.end()) return false;
     const std::string &pass = it->second;
@@ -207,8 +215,14 @@ bool CBrewWsServer::DoHttpUpgrade(CBrewWsConn &c)
 {
     const std::string &req = c.m_RxAccum;
 
-    // require Digest auth unless no credentials configured (open PoC mode)
-    if (!m_Credentials.empty())
+    std::string key   = HeaderValue(req, "Sec-WebSocket-Protocol");   // 'brew'
+    std::string wskey = HeaderValue(req, "Sec-WebSocket-Key");
+
+    // Auth applies to the HTTP discovery requests (no WebSocket key). The real
+    // WebSocket upgrade (step 3) carries a Sec-WebSocket-Key and is trusted:
+    // the client already authenticated during discovery (GET -> 401 -> auth GET
+    // -> 200 + endpoint), and its upgrade request carries no Authorization.
+    if (wskey.empty() && (m_bPasswordless || !m_Credentials.empty()))
     {
         std::string auth = HeaderValue(req, "Authorization");
         std::string user;
@@ -227,9 +241,24 @@ bool CBrewWsServer::DoHttpUpgrade(CBrewWsConn &c)
     }
 
     // WebSocket upgrade
-    std::string key = HeaderValue(req, "Sec-WebSocket-Protocol");   // 'brew'
-    std::string wskey = HeaderValue(req, "Sec-WebSocket-Key");
-    if (wskey.empty()) return false;
+    if (wskey.empty())
+    {
+        // No WebSocket key: this is the FlowStation's authenticated discovery
+        // request (step 2 of its 3-step handshake). Reply 200 OK with the
+        // WebSocket endpoint path in the body; the client then opens a fresh
+        // WebSocket connection to that path. Only reached once auth has passed.
+        static const std::string endpoint = BREW_ENDPOINT_PATH;   // "/brew/"
+        std::ostringstream os2;
+        os2 << "HTTP/1.1 200 OK\r\n"
+            << "Content-Type: text/plain\r\n"
+            << "Content-Length: " << endpoint.size() << "\r\n"
+            << "\r\n"
+            << endpoint;
+        std::string s2 = os2.str();
+        send(c.m_Fd, s2.data(), s2.size(), 0);
+        c.m_RxAccum.clear();
+        return true;    // keep connection; client opens a new one to upgrade
+    }
 
     std::string accSrc = wskey + WS_GUID;
     uint8 sha[20]; CSha1::Hash((const uint8*)accSrc.data(), accSrc.size(), sha);
