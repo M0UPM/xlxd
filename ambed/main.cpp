@@ -87,23 +87,32 @@ int main(int argc, const char * argv[])
     
 #endif
     
-    // check arguments, the listen IP used to be an argument and is now in ambed.ini
-    if ( argc > 2 || (argc == 2 && g_Config.IsValidIp(argv[1])) )
+    // check arguments. The listen IP used to be a positional argument and is
+    // now LISTEN_IP in ambed.ini; accept either form for backward compatibility
+    // (e.g. multi-reflector launches ambed with the IP as argv[1]).
+    if ( argc > 2 )
     {
-        std::cout << "Usage: ambed [ambed.ini]" << std::endl;
+        std::cout << "Usage: ambed [ambed.ini | listen-ip]" << std::endl;
         std::cout << "example: ambed /ambed/ambed.ini" << std::endl;
-        std::cout << "The listen IP is now LISTEN_IP in ambed.ini" << std::endl;
+        std::cout << "The listen IP can also be set as LISTEN_IP in ambed.ini" << std::endl;
         return 1;
     }
 
-    // load the settings, main.h defaults without an ambed.ini
+    // one argument: an IP sets the listen address directly, otherwise it is an ini path
+    std::string listenIp;
     if ( argc == 2 )
     {
-        g_Config.Load(argv[1]);
+        if ( g_Config.IsValidIp(argv[1]) )
+            listenIp = argv[1];
+        else
+            g_Config.Load(argv[1]);
     }
 
-    // initialize ambeserver
-    g_AmbeServer.SetListenIp(CIp(g_Config.GetListenIp().c_str()));
+    // initialize ambeserver. A listen IP given on the command line wins over
+    // LISTEN_IP from ambed.ini (backward compatibility with the old arg form).
+    if ( listenIp.empty() )
+        listenIp = g_Config.GetListenIp();
+    g_AmbeServer.SetListenIp(CIp(listenIp.c_str()));
 
     // and let it run
     std::cout << "Starting AMBEd " << VERSION_MAJOR << "." << VERSION_MINOR << "." << VERSION_REVISION << std::endl << std::endl;
