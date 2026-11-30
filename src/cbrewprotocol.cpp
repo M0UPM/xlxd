@@ -117,6 +117,11 @@ void CBrewProtocol::TxTask(void)
     // Drain the reflector queue and fan voice out to affiliated Brew subscribers.
     HandleQueue();
     HandleKeepalives();
+    // Pace the Tx loop so it does not busy-spin a CPU core when idle. The base
+    // CProtocol::TxThread calls this in a tight while() loop with no blocking of
+    // its own (unlike RxTask, which is paced by the 20 ms WebSocket poll), so
+    // without a sleep here an empty queue pegs the core at ~100%.
+    CTimePoint::TaskSleepFor(5);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
