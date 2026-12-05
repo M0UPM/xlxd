@@ -40,9 +40,14 @@ $Reflector->LoadFlags();
 
 for ($i=0;$i<$Reflector->PeerCount();$i++) {
          
+   // Skip local reflector bridges (co-located YSF/NXDN/P25 daemons at 127.0.0.1);
+   // this page lists real interlink peers (XLX, BrandMeister, etc.) only.
+   if ($Reflector->Peers[$i]->GetIP() === '127.0.0.1') { continue; }
+   $__rowNum = (isset($__rowNum) ? $__rowNum : 0) + 1;
+
    echo '
   <tr class="table-center">
-   <td>'.($i+1).'</td>';
+   <td>'.$__rowNum.'</td>';
 
     $Name = $Reflector->Peers[$i]->GetCallSign();
     $URL = '';

@@ -260,7 +260,15 @@ if ($CallingHome['Active']) {
                             href="./index.php?show=repeaters">Repeaters / Nodes (<?php echo $Reflector->NodeCount(); ?>
                         )</a></li>
                 <li<?php echo ($_GET['show'] == "peers") ? ' class="active"' : ''; ?>><a href="./index.php?show=peers">Peers
-                        (<?php echo $Reflector->PeerCount(); ?>)</a></li>
+                        (<?php
+                          // Count real interlink peers, excluding local 127.0.0.1
+                          // reflector bridges (co-located YSF/NXDN/P25 daemons).
+                          $__realpc = 0;
+                          for ($__z = 0; $__z < $Reflector->PeerCount(); $__z++) {
+                              if ($Reflector->Peers[$__z]->GetIP() !== '127.0.0.1') { $__realpc++; }
+                          }
+                          echo $__realpc;
+                        ?>)</a></li>
                 <?php if (!empty($PageOptions['YSFPeerPage']['Show'])): ?>
                 <li<?php echo ($_GET['show'] == "ysfpeers") ? ' class="active"' : ''; ?>><a href="./index.php?show=ysfpeers"><?php echo SafeOutput($PageOptions['YSFPeerPage']['PageTitle']); ?>
                         (<?php echo intval(count($YSFPeers)); ?>)</a></li>

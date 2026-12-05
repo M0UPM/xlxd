@@ -26,7 +26,18 @@ function ParseJournalPeers(array $pageOpts): array
     $sinceArg = escapeshellarg('5 min ago');
     $cmd = "journalctl -u {$unitArg} --no-pager --since {$sinceArg} 2>/dev/null";
 
-    $output = shell_exec($cmd);
+    // Cache the journalctl output briefly: spawning journalctl under Apache is
+    // slow (~1.8s each), and this runs per-page per-unit. 10s TTL keeps the
+    // peer counts fresh enough without a shell spawn on every request.
+    $__cacheFile = sys_get_temp_dir() . '/brewdash_jp_' . md5($cmd) . '.cache';
+    $output = null;
+    if (is_readable($__cacheFile) && (time() - filemtime($__cacheFile) < 10)) {
+        $output = @file_get_contents($__cacheFile);
+    }
+    if ($output === null || $output === false) {
+        $output = shell_exec($cmd);
+        @file_put_contents($__cacheFile, (string)$output);
+    }
     if ($output === null || $output === '') {
         return [];
     }
