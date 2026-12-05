@@ -953,7 +953,7 @@ XLX (client)                           DCS (server)
 xlxd includes a Brew server, so a TETRA base station running
 [FlowStation](https://github.com/razvanzeces/flowstation) (or BlueStation) can
 connect to the reflector directly, the same way it would connect to
-TetraPack or BrandMeister. TETRA radios on that base station then talk to
+TetraPack. TETRA radios on that base station then talk to
 D-Star, DMR, YSF, NXDN and P25 users on the reflector's modules.
 
 ### How It Works
