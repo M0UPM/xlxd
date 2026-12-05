@@ -114,6 +114,7 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 | v2.6.0+ | v1.4.0+ | Full support (D-Star/DMR/YSF ↔ M17 ↔ P25) |
 | v2.6.0+ | v1.3.x | D-Star ↔ DMR only (no M17/P25) |
 | v2.5.x | v1.3.x | D-Star ↔ DMR only |
+| v2.7.0 with TETRA (`brew-tetra` branch) | v1.5.x from the **same** branch | Full support + TETRA (D-Star/DMR/YSF/NXDN/P25 ↔ TETRA) |
 
 **AMBEd v1.4.0** includes:
 - Codec2 software vocoder for M17 transcoding (encode and decode)
@@ -122,6 +123,12 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 - Dynamic max concurrent streams calculated from available hardware channels
 - DSCP/QoS marking for voice packets (configurable, default EF/46)
 - Byte-order fix for DVSI hardware PCM output
+
+**TETRA (Brew) support** needs xlxd and AMBEd built from the same branch, updated together:
+- AMBEd adds a TETRA ACELP software vocoder (encode and decode), fetched at build time (see [Building AMBEd with TETRA Support](#building-ambed-with-tetra-support))
+- While a TETRA radio is connected, xlxd asks AMBEd for TETRA audio as the third output, and AMBEd answers with a larger reply that only the matching xlxd understands
+- An older AMBEd doesn't know the TETRA codec, so with a TETRA radio connected its D-Star/DMR transcoding can fail. An older xlxd ignores the new replies, so D-Star/DMR → TETRA stays silent
+- When upgrading, deploy xlxd first, then AMBEd
 
 ### Upgrade Steps
 
