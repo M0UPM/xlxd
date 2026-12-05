@@ -25,6 +25,7 @@
 #ifndef cdvframepacket_h
 #define cdvframepacket_h
 
+#include <cstring>
 #include "cpacket.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -39,6 +40,9 @@
 #define CODEC2_SIZE     8   // Codec2 3200bps frame = 8 bytes per 20ms
 
 #define IMBE_SIZE       11  // IMBE 88-bit frame = 11 bytes
+
+#define ACELP_FRAMES_PER_MSG 2                          // 2 x 137-bit ETSI ACELP frames per Brew msg
+#define ACELP_SIZE          35                          // 274 ACELP bits packed MSB-first (+6 pad)
 
 // typedef & structures
 
@@ -66,6 +70,8 @@ public:
     CDvFramePacket(const uint8 *codec2, uint16 sid, uint8 pid);
     // P25 constructor
     CDvFramePacket(uint16 sid, const uint8 *imbe);
+    // TETRA/Brew: 276-byte (138 x int16) serial soft-bit frame
+    CDvFramePacket(const uint8 *acelp, uint16 sid, uint8 pid, bool acelpTag);
     CDvFramePacket(const CDvFramePacket &);
     
     // destructor
@@ -84,6 +90,7 @@ public:
     const uint8 *GetAmbePlus(void) const    { return m_uiAmbePlus; }
     const uint8 *GetCodec2(void) const      { return m_uiCodec2; }
     const uint8 *GetImbe(void) const        { return m_uiImbe; }
+    const uint8 *GetAcelp(void) const       { return m_uiAcelp; }
     const uint8 *GetDvData(void) const      { return m_uiDvData; }
     const uint8 *GetDvSync(void) const      { return m_uiDvSync; }
     // Per-codec presence flags. Each Has* returns true iff the
@@ -134,6 +141,8 @@ protected:
     uint8 *GetAmbePlusData(void)            { return m_uiAmbePlus; }
     uint8 *GetCodec2Data(void)              { return m_uiCodec2; }
     uint8 *GetImbeData(void)                { return m_uiImbe; }
+    uint8 *GetAcelpData(void)               { return m_uiAcelp; }
+    void   ClearAcelp(void)                 { ::memset(m_uiAcelp, 0, sizeof(m_uiAcelp)); m_bHasAcelp = false; }
 
 protected:
     // data (dstar)
@@ -150,6 +159,9 @@ protected:
     // data (p25)
     uint8       m_uiImbe[IMBE_SIZE];
     bool        m_bHasImbe;
+    // data (tetra/brew) - 35 bytes: 2 x 137-bit ACELP frames packed MSB-first (as received from Brew)
+    uint8       m_uiAcelp[ACELP_SIZE];
+    bool        m_bHasAcelp;
 };
 
 

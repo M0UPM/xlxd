@@ -84,7 +84,7 @@ protected:
     // IMBE input handling
     void TaskImbeInput(void);
     void TaskAcelpInput(void);
-    bool IsValidAcelpFramePacket(const CBuffer &, uint8 *, int16_t *);
+    bool IsValidAcelpFramePacket(const CBuffer &, uint8 *, uint8 *);
 
     // Codec2 and IMBE input: PCM to the hardware encoders
     void PushEncoderPcm(CVocodecChannel *, uint8 uiCodecOut, const uint8 *pcmBytes);

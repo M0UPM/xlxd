@@ -438,11 +438,11 @@ void CController::EncodeNoStreamAvailablePacket(CBuffer *Buffer)
 
 bool CController::IsValidCodecIn(uint8 codec)
 {
-    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE));
+    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE) || (codec == CODEC_ACELP));
 }
 
 bool CController::IsValidCodecOut(uint8 codec)
 {
-    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE));
+    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE) || (codec == CODEC_ACELP));
 }
 

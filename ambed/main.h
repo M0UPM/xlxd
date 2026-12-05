@@ -88,10 +88,12 @@
 #define DMR_TO_PCM                      -1.5f                               // DMR, YSF and NXDN (AMBE2+) decode
 #define M17_TO_PCM                      -10.75f                             // M17 (Codec2) decode
 #define P25_TO_PCM                      -3.75f                              // P25 (IMBE) decode
+#define ACELP_TO_PCM                    0.0f                               // TETRA (ACELP) decode
 #define PCM_TO_DSTAR                    +11.5f                              // D-Star (AMBE+) encode
 #define PCM_TO_DMR                      0.0f                                // DMR, YSF and NXDN (AMBE2+) encode
 #define PCM_TO_M17                      +5.25f                              // M17 (Codec2) encode
 #define PCM_TO_P25                      +0.75f                              // P25 (IMBE) encode
+#define PCM_TO_ACELP                    0.0f                                // TETRA (ACELP) encode
 
 // AGC, also overridden by ambed.ini. It levels each speaker: fast down, hold
 // through gaps, then up, faster the further a station is below the target

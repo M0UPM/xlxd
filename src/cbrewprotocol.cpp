@@ -267,11 +267,19 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
         m_StreamsCache[iModId].m_uiFrameCount = 0;
     }
     // Ensure a reflector client exists for this Brew talker on the target module.
+    // Build the talker from the ISSI as a DMR id. SetDmrid(.,true) reverse-
+    // looks-up the callsign from the DMR id directory, so D-Star listeners
+    // get a real callsign, the DMR egress gets a valid source id, and the
+    // dashboard shows the callsign instead of a bare number. If the ISSI
+    // isn't in the directory, fall back to a valid-format gateway callsign
+    // so the DV header is still accepted by DMR/D-Star hotspots (a numeric
+    // non-callsign is rejected, muting the whole stream).
     CCallsign talker;
+    talker.SetDmrid(source, true);
+    if ( !talker.IsValid() )
     {
-        char cs[16];
-        snprintf(cs, sizeof(cs), "%u", source);     // ISSI as callsign for now
-        talker = CCallsign(cs);
+        talker = CCallsign("M0UPM");     // TETRA gateway fallback callsign
+        talker.SetDmrid(source, false);  // keep the ISSI as the DMR source id
     }
 
     CClients *clients = g_Reflector.GetClients();
@@ -299,10 +307,13 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
     // Open a stream if one isn't already open for this talker.
     uint32 uiStreamId = IpToStreamId(ip);
     CPacketStream *stream = GetStream((uint16)uiStreamId, &ip);
+    bool lastheard = false;
+    CCallsign lhRpt1 = talker;              lhRpt1.SetModule(module);
+    CCallsign lhRpt2 = m_ReflectorCallsign; lhRpt2.SetModule(module);
     if ( stream == NULL )
     {
         CCallsign rpt1 = talker;             rpt1.SetModule(module);
-        CCallsign rpt2 = m_ReflectorCallsign; rpt2.SetModule('G');
+        CCallsign rpt2 = m_ReflectorCallsign; rpt2.SetModule(module);
         CDvHeaderPacket *header =
             new CDvHeaderPacket(talker, CCallsign("CQCQCQ"), rpt1, rpt2, uiStreamId, 0);
         header->SetMySuffix("TETRA");
@@ -312,6 +323,7 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
             m_Streams.push_back(stream);
             std::cout << "[Brew] stream OPEN: ISSI " << source << " GSSI " << gssi
                       << " on module " << module << std::endl;
+            lastheard = true;
         }
         else
         {
@@ -319,6 +331,15 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
         }
     }
     g_Reflector.ReleaseClients();
+
+    // update last heard (dashboard) - after releasing the clients lock,
+    // same order as the DMR/D-Star protocols
+    if ( lastheard )
+    {
+        CCallsign lhMy = talker; lhMy.SetSuffix("TETR");
+        g_Reflector.GetUsers()->Hearing(lhMy, lhRpt1, lhRpt2);
+        g_Reflector.ReleaseUsers();
+    }
 }
 
 void CBrewProtocol::OnGroupIdleIn(const CBuffer &/*buf*/, const CIp &ip)
@@ -345,21 +366,30 @@ void CBrewProtocol::OnTrafficFrameIn(const CBuffer &buf, const CIp &ip)
     uint16 lengthBits = ReadU16LE(d + base);
     size_t nbytes = (lengthBits + 7) / 8;
     if ( buf.size() < base + 2 + nbytes ) return;
+    // FlowStation prepends a 1-byte STE header (0x00 = normal speech) before
+    // the 35 ACELP bytes (so 36 bytes / 288 bits total). Skip the header and
+    // read the 35 real ACELP bytes. (FlowStation itself does data[1..] to
+    // strip this on its own decode path.)
     const uint8 *acelp = d + base + 2;
+    if ( nbytes >= 1 ) { acelp += 1; nbytes -= 1; }   // drop STE header byte
 
     // Only push if a stream is open for this talker (GROUP_TX came first).
     uint32 uiStreamId = IpToStreamId(ip);
     CPacketStream *stream = GetStream((uint16)uiStreamId, &ip);
     if ( stream == NULL ) return;
 
-    // Carry the ACELP payload in a CDvFramePacket tagged CODEC_ACELP. The
-    // transcode stage (ambed / in-process ETSI codec) consumes this to produce
-    // AMBE/other codecs for the listening modules. Until that stage is wired,
-    // the frame still flows to native-ACELP listeners (other Brew subscribers).
-    //
-    // CDvFramePacket(const uint8*, uint16 sid, uint8 pid, uint8 codec, uint8 subpkt)
+    // The Brew wire carries 2 x 137-bit ETSI ACELP frames packed MSB-first into
+    // 35 bytes (274 bits + 6 pad). We carry those 35 bytes verbatim; the ambed
+    // ACELP decoder does the ETSI serial unpack (Bits2prm_Tetra) per frame.
+    uint8 packed[ACELP_SIZE];               // 35 bytes
+    ::memset(packed, 0, sizeof(packed));
+    size_t copyn = nbytes < (size_t)ACELP_SIZE ? nbytes : (size_t)ACELP_SIZE;
+    ::memcpy(packed, acelp, copyn);
+
+    // Carry the packed ACELP frames in a CDvFramePacket; the transcode stage
+    // (ambed) decodes ACELP->PCM then encodes AMBE/etc for the other modules.
     CDvFramePacket *frame =
-        new CDvFramePacket(acelp, (uint16)uiStreamId, (uint8)0, (uint8)CODEC_ACELP, (uint8)0);
+        new CDvFramePacket(packed, (uint16)uiStreamId, (uint8)0, true);
     OnDvFramePacketIn(frame, &ip);
 }
 
@@ -385,13 +415,22 @@ void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi)
 // Layout: [class,type] UUID(16) length_bits(u16) data[]
 void CBrewProtocol::SendTrafficFrame(const CIp &ip, const uint8 *acelp, uint16 lengthBits)
 {
-    size_t nbytes = (lengthBits + 7) / 8;
-    std::vector<uint8> msg(2 + BREW_UUID_LEN + 2 + nbytes, 0);
+    // FlowStation expects the STE framing: a 1-byte header (0x00 = normal
+    // speech) followed by the 35 ACELP bytes = 36 bytes / 288 bits. The
+    // ingress strips this header; the egress must prepend it, or FlowStation
+    // rejects the frame ("voice frame too short, expected 36 STE bytes") and
+    // the call collapses once return audio flows. lengthBits in = 274 (the
+    // ACELP payload); we send 288 on the wire (header + 35 ACELP).
+    size_t acelpBytes = (lengthBits + 7) / 8;        // 35
+    size_t steBytes   = 1 + acelpBytes;              // 36 (STE header + ACELP)
+    uint16 steBits    = (uint16)(steBytes * 8);      // 288
+    std::vector<uint8> msg(2 + BREW_UUID_LEN + 2 + steBytes, 0);
     msg[0] = BREW_CLASS_FRAME;
     msg[1] = BREW_FRAME_TRAFFIC_CHANNEL;
     size_t p = 2 + BREW_UUID_LEN;
-    WriteU16LE(msg.data() + p, lengthBits);
-    if ( acelp && nbytes ) memcpy(msg.data() + p + 2, acelp, nbytes);
+    WriteU16LE(msg.data() + p, steBits);
+    msg[p + 2] = 0x00;                               // STE header: normal speech
+    if ( acelp && acelpBytes ) memcpy(msg.data() + p + 3, acelp, acelpBytes);
     m_WsServer.SendBinary(ip, msg.data(), msg.size());
 }
 
@@ -499,8 +538,28 @@ void CBrewProtocol::HandleQueue(void)
             std::vector<CIp> targets;
             CollectAffiliated(m_Subscribers, m_SubscribersMutex, gssi, &targets);
 
+            // Anti-echo: don't send a talker its own transcoded audio back.
+            // The module's current source ISSI is tracked in the stream cache;
+            // skip the subscriber whose ISSI matches it. (DMR/D-Star sources
+            // feeding this module have no Brew subscriber entry, so all TETRA
+            // subscribers still receive their audio normally.)
+            uint32 srcIssi = 0;
+            int iModIdx = g_Reflector.GetModuleIndex(module);
+            if ( iModIdx >= 0 && iModIdx < NB_OF_MODULES )
+            {
+                std::lock_guard<std::mutex> lk(m_StreamsCache[iModIdx].m_Mutex);
+                srcIssi = m_StreamsCache[iModIdx].m_uiSrcId;
+            }
+
             for ( size_t t = 0; t < targets.size(); t++ )
             {
+                // skip the originating talker (anti-echo)
+                if ( srcIssi != 0 )
+                {
+                    std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+                    CBrewSubscriber *ssub = FindSubscriberByIp(targets[t]);
+                    if ( ssub && ssub->m_uiIssi == srcIssi ) continue;
+                }
                 if ( packet->IsDvHeader() )
                 {
                     SendGroupTx(targets[t], gssi);
@@ -516,7 +575,7 @@ void CBrewProtocol::HandleQueue(void)
                     // whatever ACELP payload the frame carries.
                     CDvFramePacket *fp = (CDvFramePacket *)packet;
                     const uint8 *acelp = fp->GetCodec2();   // generic codec buffer
-                    SendTrafficFrame(targets[t], acelp, 137 /*TETRA ACELP bits*/);
+                    SendTrafficFrame(targets[t], acelp, 274 /*2 x 137-bit TETRA ACELP*/);
                 }
             }
         }

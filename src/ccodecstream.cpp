@@ -95,6 +95,7 @@ CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCod
     m_uiCodecOut1 = uiCodecOut1;
     m_uiCodecOut2 = uiCodecOut2;
     m_uiCodecOut3 = uiCodecOut3;
+    m_uiAcelpOutCntr = 0;
     m_bConnected = false;
     m_fPingMin = -1;
     m_fPingMax = -1;
@@ -949,6 +950,12 @@ void CCodecStream::Task(void)
         m_StatsTimer.Now();
         m_uiTotalPackets++;
 
+        // ACELP: one Brew message becomes 3 output frames (fp + 2 fan-out
+        // copies). Give each consecutive per-stream D-Star/DMR/YSF positions.
+        // Set here because the codec stream releases with raw push(), which
+        // never runs UpdatePids, and the slow-data synthesis below keys on it.
+        if ( m_uiCodecIn == CODEC_ACELP ) { fp->ResetPids(); fp->UpdatePids(m_uiAcelpOutCntr++); }
+
         // ---- D-Star slow-data synthesis (cross-mode → AMBE+ egress) ----
         //
         // A strict D-Star decoder (Icom RP2C / G3 hardware) silently
@@ -1107,6 +1114,57 @@ void CCodecStream::Task(void)
         m_JitterBuffer.push(Packet);
         m_PendingTranscode[sendPid] = fp;
 
+        // ACELP (TETRA) fan-out: one Brew message = 2 x 30ms ACELP frames
+        // = 480 PCM = 3 x 20ms AMBE outputs from ambed, tagged sendPid,
+        // sendPid+1, sendPid+2. xlxd pushes ONE frame per message, so add
+        // two more jitter slots + pending entries here to receive the
+        // extra two outputs. The copies are independent (deep-copy ctor),
+        // owned by the jitter buffer, freed normally on pop. They are
+        // never re-sent to ambed (the send below runs only for fp). Their
+        // ACELP data is cleared so even a stray GetAmbe() returns nothing.
+        if ( m_uiCodecIn == CODEC_ACELP && !fp->IsLastPacket() )
+        {
+            CDvFramePacket *fp2 = new CDvFramePacket(*fp);
+            CDvFramePacket *fp3 = new CDvFramePacket(*fp);
+            fp2->ClearAcelp();
+            fp3->ClearAcelp();
+            // Copies inherit fp's per-mode packet ids. Give each its own
+            // consecutive position from m_uiAcelpOutCntr (fp took the one
+            // before them, above) so the 3 frames form one DMR triplet and
+            // continue the D-Star 0..20 / YSF sequences. This must be done
+            // here: Phase 2 releases with raw push(), which never calls
+            // UpdatePids().
+            fp2->ResetPids(); fp2->UpdatePids(m_uiAcelpOutCntr++);
+            fp3->ResetPids(); fp3->UpdatePids(m_uiAcelpOutCntr++);
+            // Copies inherited fp's D-Star slow data; give each its own
+            // in-sequence slow data (sync only on frame 0 of the 21 cycle).
+            if ( m_uiCodecOut1 == CODEC_AMBEPLUS || m_uiCodecOut2 == CODEC_AMBEPLUS )
+            {
+                CDvFramePacket *cp[2] = { fp2, fp3 };
+                for ( int c = 0; c < 2; c++ )
+                {
+                    uint8 dv[3];
+                    if ( (cp[c]->GetPacketId() % 21) == 0 )
+                    {
+                        ::memcpy(dv, DStarSync, sizeof(dv));
+                        if ( m_uiSlowDataCycle == 0U ) m_SlowData.BeginTextCycle();
+                        else m_SlowData.BeginHeaderCycle();
+                        m_uiSlowDataCycle++;
+                    }
+                    else
+                    {
+                        m_SlowData.GetSlowData(dv);
+                    }
+                    cp[c]->SetDvData(dv);
+                }
+            }
+            m_JitterBuffer.push(fp2);
+            m_JitterBuffer.push(fp3);
+            m_PendingTranscode[(uint8)(sendPid + 1)] = fp2;
+            m_PendingTranscode[(uint8)(sendPid + 2)] = fp3;
+            m_pLastVoiceInJitter = fp3;   // newest voice frame (pre-EoT marker target)
+        }
+
         // Diagnostic: track peak jitter-buffer occupancy seen during
         // the stream. Sampled here (immediately after every push,
         // before Phase 2 has had a chance to drain) — this is the
@@ -1155,11 +1213,13 @@ void CCodecStream::Task(void)
         // sendPid we captured above) and increments it after appending.
         // Both happen outside the lock — m_uiPid is touched only here
         // in Phase 3 (single thread).
-        const uint8 *ambeData = fp->GetAmbe(m_uiCodecIn);
-        if ( ambeData != NULL )
+        const uint8 *ambeData = fp->GetAmbe(m_uiCodecIn);        if ( ambeData != NULL )
         {
             EncodeAmbePacket(&Buffer, ambeData);
             m_Socket.Send(Buffer, m_Ip, m_uiPort);
+            // ACELP reserved 3 PID slots (sendPid..sendPid+2); EncodeAmbePacket
+            // advanced m_uiPid by 1, so advance 2 more to skip the reserved run.
+            if ( m_uiCodecIn == CODEC_ACELP ) { m_uiPid += 2; }
         }
         else
         {
@@ -1330,6 +1390,10 @@ void CCodecStream::EncodeAmbePacket(CBuffer *Buffer, const uint8 *Ambe)
     else if ( m_uiCodecIn == CODEC_IMBE )
     {
         Buffer->Append((uint8 *)Ambe, IMBE_SIZE);          // 11 bytes for IMBE
+    }
+    else if ( m_uiCodecIn == CODEC_ACELP )
+    {
+        Buffer->Append((uint8 *)Ambe, ACELP_SIZE);         // 35 bytes packed (2x137 ACELP)
     }
     else
     {

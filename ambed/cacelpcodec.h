@@ -1,55 +1,32 @@
 //
-//  cacelpcodec.h
-//  ambed — software TETRA ACELP codec (ETSI EN 300 395-2) wrapper.
-//
-//  Wraps the ETSI TETRA speech codec reference source (tetra/) behind a small
-//  C++ class, in the style of ambed's CCodec2, exposing PCM<->ACELP so ambed
-//  can transcode the TETRA (Brew) leg in software and hand PCM to the DVSI
-//  hardware for AMBE encode/decode — exactly as the IMBE software path does.
-//
-//  Frame geometry (ETSI EN 300 395-2):
-//    - PCM frame   : 240 x int16 samples (30 ms @ 8 kHz)
-//    - serial frame: 138 x int16 "soft bits" (the codec's native serial form)
-//  NB: DMR/ambed elsewhere use 160-sample (20 ms) frames; reframing 240<->160
-//  is handled by the caller / signal path, not this codec.
-//
-//  State note: the ETSI reference keeps encoder and decoder state in file-level
-//  statics, so at most ONE encoder and ONE decoder instance may be active at a
-//  time. Fine for the PoC; a re-entrant refactor is a later step if ambed needs
-//  concurrent ACELP streams.
-//
-//  SPDX: GPL-3.0-or-later (wrapper). The ETSI reference source under tetra/ is
-//  ETSI copyright, fetched at build time, not redistributed here.
+//  cacelpcodec.h — TETRA ACELP codec wrapper for ambed.
+//  Now backed by the reentrant outerplane/tetra-codec packaging (octetra/),
+//  which takes 18-byte packed frames + a bfi flag. SPDX: GPL-3.0-or-later.
 //
 #ifndef cacelpcodec_h
 #define cacelpcodec_h
-
 #include <cstdint>
 
 #define ACELP_PCM_FRAME     240     // int16 samples per 30 ms frame
-#define ACELP_SERIAL_SIZE   138     // int16 soft-bits per frame
-#define ACELP_ANA_SIZE      23      // encoder analysis params
-#define ACELP_PRM_SIZE      24      // decoder params
+#define ACELP_CODED_BYTES   18      // 137 bits packed MSB-first per frame
+#define ACELP_PACKED_BYTES  35      // 2 x 137-bit frames packed MSB-first (+6 pad)
+#define ACELP_FRAMES_IN     2       // ACELP frames per Brew traffic message
+
+struct tetra_codec;  // opaque, from octetra/tetra-codec.h
 
 class CAcelpCodec
 {
 public:
     CAcelpCodec();
     ~CAcelpCodec();
-
-    // one-time init for the chosen direction(s)
     void InitEncoder(void);
     void InitDecoder(void);
-
-    // Encode one 240-sample PCM frame -> 138 serial soft-bits.
-    void Encode(const int16_t pcm[ACELP_PCM_FRAME], int16_t serial[ACELP_SERIAL_SIZE]);
-
-    // Decode 138 serial soft-bits -> one 240-sample PCM frame.
-    void Decode(const int16_t serial[ACELP_SERIAL_SIZE], int16_t pcm[ACELP_PCM_FRAME]);
-
+    // Decode one 18-byte packed ACELP frame -> 240-sample PCM. bfi=0 good frame.
+    void DecodeCoded(const uint8_t coded[ACELP_CODED_BYTES], int16_t pcm[ACELP_PCM_FRAME], int bfi);
+    // Encode one 240-sample PCM frame -> 18-byte packed ACELP.
+    void EncodeCoded(const int16_t pcm[ACELP_PCM_FRAME], uint8_t coded[ACELP_CODED_BYTES]);
 private:
-    bool m_bEncInit;
-    bool m_bDecInit;
+    tetra_codec *m_pEnc;
+    tetra_codec *m_pDec;
 };
-
 #endif /* cacelpcodec_h */

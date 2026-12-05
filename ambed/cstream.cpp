@@ -940,28 +940,49 @@ void CStream::TaskAcelpInput(void)
     CBuffer     Buffer;
     CIp         Ip;
     uint8       uiPid;
-    int16_t     serial[ACELP_SERIAL_SIZE];
+    uint8       packed[ACELP_PACKED_BYTES];
+    uint8_t     coded[ACELP_CODED_BYTES];
     int16_t     pcm240[ACELP_PCM_FRAME];
 
     // anything coming in from the Brew/TETRA client ?
     if ( m_Socket.Receive(&Buffer, &Ip, 1) != -1 )
     {
-        if ( IsValidAcelpFramePacket(Buffer, &uiPid, serial) )
+        if ( IsValidAcelpFramePacket(Buffer, &uiPid, packed) )
         {
             m_LastActivity.Now();
             m_iTotalPackets++;
 
-            // software decode ACELP -> 240 samples PCM
-            m_pAcelpDecoder->Decode(serial, pcm240);
 
-            // append to the reframing buffer
-            if ( m_nAcelpReframe + ACELP_PCM_FRAME <= (int)(sizeof(m_AcelpReframe)/sizeof(int16_t)) )
+            // 35 packed bytes carry 2 x 137-bit ACELP frames, MSB-first.
+            // Extract each 137-bit subframe into an 18-byte packed buffer
+            // (MSB-first, as the outerplane tetra_decode expects) and decode
+            // to 240 PCM. The codec reads the 137 bits + an internal BFI flag.
+            for ( int f = 0; f < ACELP_FRAMES_IN; f++ )
             {
-                ::memcpy(&m_AcelpReframe[m_nAcelpReframe], pcm240, ACELP_PCM_FRAME * sizeof(int16_t));
-                m_nAcelpReframe += ACELP_PCM_FRAME;
+                const int bitoff = f * 137;
+                ::memset(coded, 0, ACELP_CODED_BYTES);
+                for ( int i = 0; i < 137; i++ )
+                {
+                    const int sb = bitoff + i;               // source bit in 'packed'
+                    int bit = (packed[sb >> 3] >> (7 - (sb & 7))) & 0x01;
+                    coded[i >> 3] |= (uint8_t)(bit << (7 - (i & 7)));  // MSB-first into coded
+                }
+
+                m_pAcelpDecoder->DecodeCoded(coded, pcm240, 0);
+
+                if ( m_nAcelpReframe + ACELP_PCM_FRAME <= (int)(sizeof(m_AcelpReframe)/sizeof(int16_t)) )
+                {
+                    ::memcpy(&m_AcelpReframe[m_nAcelpReframe], pcm240, ACELP_PCM_FRAME * sizeof(int16_t));
+                    m_nAcelpReframe += ACELP_PCM_FRAME;
+                }
             }
 
-            // emit as many 160-sample frames as are now buffered
+            // emit as many 160-sample frames as are now buffered.
+            // One Brew message = 2 ACELP frames = 480 PCM = 3 x 160-frame
+            // AMBE outputs. xlxd pre-registers 3 sequential PIDs per
+            // message (sendPid, +1, +2); stamp the 3 outputs to match so
+            // each lands in its own jitter slot instead of colliding.
+            uint8 outPid = uiPid;
             while ( m_nAcelpReframe >= 160 )
             {
                 int16_t pcm160[160];
@@ -975,9 +996,10 @@ void CStream::TaskAcelpInput(void)
                 PcmToBytes(pcm160, pcmBytes);
                 m_pSignalProcessor->Process(pcmBytes, 320);
 
-                // PID preservation into both encoder FIFOs
-                m_EncoderChannel1->PushPid(uiPid);
-                m_EncoderChannel2->PushPid(uiPid);
+                // PID preservation into both encoder FIFOs (sequential)
+                m_EncoderChannel1->PushPid(outPid);
+                m_EncoderChannel2->PushPid(outPid);
+                outPid++;
 
                 // push PCM to the two hardware AMBE encoder channels
                 PushEncoderPcm(m_EncoderChannel1, m_uiCodecOut1, pcmBytes);
@@ -1016,10 +1038,23 @@ void CStream::TaskAcelpInput(void)
                 m_EncoderChannel2->ReleasePacketQueueOut();
             }
 
-            // build the outgoing DV frame: AMBE+ (ch1) and AMBE2+ (ch2)
-            uint8 Codec2[CODEC2_FRAME_SIZE]; ::memset(Codec2, 0, CODEC2_FRAME_SIZE);
-            uint8 Imbe[IMBE_FRAME_SIZE];     ::memset(Imbe, 0, IMBE_FRAME_SIZE);
-            EncodeDvFramePacket(&Buffer, packet1->GetPid(), packet2->GetAmbe(), Codec2, Imbe);
+            // Build the response manually (like the IMBE path): BOTH hardware
+            // AMBE frames must go out in their own slots. The old call routed
+            // only ch2's AMBE through EncodeDvFramePacket and DISCARDED ch1's,
+            // which produced garbage on both modes. Layout = C2IN_3CODEC
+            // (codec1+pid+ambe1(9)+codec2+ambe2(9)+codec3+imbe(11)=33 bytes),
+            // matching xlxd's ACELP-input response parser.
+            // out1 (ch1) and out2 (ch2) are the two hardware AMBE outputs;
+            // out3 (IMBE/P25) is not encoded on the ACELP path -> zero-filled.
+            uint8 Imbe[IMBE_FRAME_SIZE]; ::memset(Imbe, 0, IMBE_FRAME_SIZE);
+            Buffer.clear();
+            Buffer.Append((uint8)m_uiCodecOut1);
+            Buffer.Append((uint8)packet1->GetPid());
+            Buffer.Append(packet1->GetAmbe(), AMBE_FRAME_SIZE);
+            Buffer.Append((uint8)m_uiCodecOut2);
+            Buffer.Append(packet2->GetAmbe(), AMBE_FRAME_SIZE);
+            Buffer.Append((uint8)m_uiCodecOut3);
+            Buffer.Append(Imbe, IMBE_FRAME_SIZE);
             m_Socket.SendVoice(Buffer, m_Ip, m_uiPort);
 
             delete packet1;
@@ -1029,15 +1064,16 @@ void CStream::TaskAcelpInput(void)
     } while (ready);
 }
 
-bool CStream::IsValidAcelpFramePacket(const CBuffer &Buffer, uint8 *pid, int16_t *serial)
+bool CStream::IsValidAcelpFramePacket(const CBuffer &Buffer, uint8 *pid, uint8 *packed)
 {
-    // Brew ACELP frame on the wire: [pid(1)] [138 x int16 LE serial soft-bits].
-    const int kBytes = 1 + ACELP_SERIAL_SIZE * 2;
-    if ( Buffer.size() < kBytes ) return false;
+    // Wire format from xlxd (matches the other codecs via EncodeAmbePacket):
+    //   [codec(1)] [pid(1)] [35 bytes: 2 x 137-bit ACELP frames packed MSB-first].
+    const int kBytes = 2 + ACELP_PACKED_BYTES;
+    if ( (int)Buffer.size() < kBytes ) return false;
     const uint8 *d = Buffer.data();
-    *pid = d[0];
-    for ( int i = 0; i < ACELP_SERIAL_SIZE; i++ )
-        serial[i] = (int16_t)(d[1 + i*2] | (d[1 + i*2 + 1] << 8));
+    if ( d[0] != CODEC_ACELP ) return false;
+    *pid = d[1];
+    ::memcpy(packed, d + 2, ACELP_PACKED_BYTES);
     return true;
 }
 

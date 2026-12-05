@@ -293,6 +293,7 @@ protected:
     uint8           m_uiCodecOut1;
     uint8           m_uiCodecOut2;
     uint8           m_uiCodecOut3;
+    uint32           m_uiAcelpOutCntr;   // ACELP: per-stream output frame counter
 
     // socket
     CIp             m_Ip;

@@ -227,15 +227,15 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
             uint8 uiCodecOut1, uiCodecOut2, uiCodecOut3;
             switch ( uiCodecIn )
             {
-                case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + P25
+                case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + TETRA
                     uiCodecOut1 = CODEC_AMBE2PLUS;
                     uiCodecOut2 = CODEC_CODEC2;
-                    uiCodecOut3 = CODEC_IMBE;
+                    uiCodecOut3 = CODEC_ACELP;
                     break;
-                case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + P25
+                case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + TETRA
                     uiCodecOut1 = CODEC_AMBEPLUS;
                     uiCodecOut2 = CODEC_CODEC2;
-                    uiCodecOut3 = CODEC_IMBE;
+                    uiCodecOut3 = CODEC_ACELP;
                     break;
                 case CODEC_CODEC2:      // M17 -> D-Star + DMR + P25
                     uiCodecOut1 = CODEC_AMBEPLUS;
@@ -246,6 +246,11 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
                     uiCodecOut1 = CODEC_AMBEPLUS;
                     uiCodecOut2 = CODEC_AMBE2PLUS;
                     uiCodecOut3 = CODEC_CODEC2;
+                    break;
+                case CODEC_ACELP:       // TETRA -> DMR + D-Star + P25
+                    uiCodecOut1 = CODEC_AMBEPLUS;
+                    uiCodecOut2 = CODEC_AMBE2PLUS;
+                    uiCodecOut3 = CODEC_IMBE;
                     break;
                 default:
                     return NULL;

@@ -43,7 +43,27 @@ CDvFramePacket::CDvFramePacket()
     m_bHasCodec2 = false;
     ::memset(m_uiImbe, 0, sizeof(m_uiImbe));
     m_bHasImbe = false;
+    ::memset(m_uiAcelp, 0, sizeof(m_uiAcelp));
+    m_bHasAcelp = false;
 };
+
+// tetra/brew constructor: 276-byte (138 x int16 LE) serial soft-bit frame
+CDvFramePacket::CDvFramePacket(const uint8 *acelp, uint16 sid, uint8 pid, bool /*acelpTag*/)
+    : CPacket(sid, pid)
+{
+    ::memset(m_uiAmbe, 0, sizeof(m_uiAmbe));
+    ::memset(m_uiDvData, 0, sizeof(m_uiDvData));
+    m_bHasAmbe = false;
+    ::memset(m_uiAmbePlus, 0, sizeof(m_uiAmbePlus));
+    ::memset(m_uiDvSync, 0, sizeof(m_uiDvSync));
+    m_bHasAmbePlus = false;
+    ::memset(m_uiCodec2, 0, sizeof(m_uiCodec2));
+    m_bHasCodec2 = false;
+    ::memset(m_uiImbe, 0, sizeof(m_uiImbe));
+    m_bHasImbe = false;
+    ::memcpy(m_uiAcelp, acelp, sizeof(m_uiAcelp));   // 35 bytes (packed 2x137 ACELP)
+    m_bHasAcelp = true;
+}
 
 // dstar constructor
 
@@ -196,6 +216,8 @@ CDvFramePacket::CDvFramePacket(const CDvFramePacket &DvFrame)
     m_bHasCodec2 = DvFrame.m_bHasCodec2;
     ::memcpy(m_uiImbe, DvFrame.m_uiImbe, sizeof(m_uiImbe));
     m_bHasImbe = DvFrame.m_bHasImbe;
+    ::memcpy(m_uiAcelp, DvFrame.m_uiAcelp, sizeof(m_uiAcelp));
+    m_bHasAcelp = DvFrame.m_bHasAcelp;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -217,6 +239,7 @@ const uint8 *CDvFramePacket::GetAmbe(uint8 uiCodec) const
         case CODEC_AMBE2PLUS:   return m_uiAmbePlus;
         case CODEC_CODEC2:      return m_uiCodec2;
         case CODEC_IMBE:        return m_uiImbe;
+        case CODEC_ACELP:       return m_uiAcelp;
         default:                return NULL;
     }
 }
