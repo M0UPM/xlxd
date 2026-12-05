@@ -182,4 +182,66 @@ function HasLocalPeer(string $type, string $interlinkFile): bool
 
     return $cache[$type];
 }
+/**
+ * ParseBrewPeers — current TETRA (Brew) subscribers from the xlxd journal.
+ * Brew logs register/deregister EVENTS (not a snapshot), so we replay them.
+ *   [Brew] subscriber <ISSI> registered from <IP>
+ *   [Brew] subscriber <ISSI> deregistered
+ *   [Brew] <ISSI> affiliated GSSI <GSSI>   /  deaffiliated GSSI <GSSI>
+ * Returns rows for render_journal_peers.php: [callsign=ISSI, ip, port=GSSI].
+ */
+function ParseBrewPeers(array $pageOpts): array
+{
+    $unit = isset($pageOpts['ServiceUnit']) ? (string)$pageOpts['ServiceUnit'] : 'xlxd.service';
+    if (!preg_match('/^[a-zA-Z0-9._@\-]+$/', $unit)) { return []; }
+    $unitArg  = escapeshellarg($unit);
+    $sinceArg = escapeshellarg('12 hours ago');
+    $__cmd = "journalctl -u {$unitArg} --no-pager --since {$sinceArg} 2>/dev/null";
+    $__cacheFile = sys_get_temp_dir() . '/brewdash_brew_' . md5($__cmd) . '.cache';
+    $output = null;
+    if (is_readable($__cacheFile) && (time() - filemtime($__cacheFile) < 10)) {
+        $output = @file_get_contents($__cacheFile);
+    }
+    if ($output === null || $output === false) {
+        $output = shell_exec($__cmd);
+        @file_put_contents($__cacheFile, (string)$output);
+    }
+    if ($output === null || $output === '') { return []; }
+
+    $subs = [];
+    foreach (explode("\n", $output) as $line) {
+        if (strpos($line, '[Brew]') === false) { continue; }
+        if (preg_match('/\[Brew\]\s+subscriber\s+(\S+)\s+registered\s+from\s+([0-9a-fA-F:.]+)/', $line, $m)) {
+            $subs[$m[1]] = ['ip' => $m[2], 'gssi' => $subs[$m[1]]['gssi'] ?? ''];
+        } elseif (preg_match('/\[Brew\]\s+subscriber\s+(\S+)\s+deregistered/', $line, $m)) {
+            unset($subs[$m[1]]);
+        } elseif (preg_match('/\[Brew\]\s+(\S+)\s+affiliated\s+GSSI\s+(\d+)/', $line, $m)) {
+            if (isset($subs[$m[1]])) { $subs[$m[1]]['gssi'] = $m[2]; }
+        } elseif (preg_match('/\[Brew\]\s+(\S+)\s+deaffiliated\s+GSSI/', $line, $m)) {
+            if (isset($subs[$m[1]])) { $subs[$m[1]]['gssi'] = ''; }
+        }
+    }
+
+    $peers = [];
+    foreach ($subs as $issi => $info) {
+        if (!preg_match('/^[A-Z0-9\-\/]{1,20}$/i', $issi)) { continue; }
+        if (!filter_var($info['ip'], FILTER_VALIDATE_IP))  { continue; }
+        $peers[] = ['callsign' => strtoupper($issi), 'ip' => $info['ip'], 'port' => $info['gssi']];
+    }
+    return $peers;
+}
+
+function BrewServerActive(string $unit = 'xlxd.service', int $port = 8443): bool
+{
+    // The Brew server is built into xlxd, so "active" means the xlxd unit is
+    // running and something is listening on the Brew WebSocket port.
+    if (!preg_match('/^[a-zA-Z0-9._@\-]+$/', $unit)) { return false; }
+    $active = @shell_exec('systemctl is-active ' . escapeshellarg($unit) . ' 2>/dev/null');
+    if ($active === null || trim((string)$active) !== 'active') {
+        return false;
+    }
+    $listen = @shell_exec("ss -ltn 2>/dev/null | grep -c ':" . (int)$port . " '");
+    return ($listen !== null && (int)trim((string)$listen) > 0);
+}
+
 ?>

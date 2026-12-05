@@ -106,6 +106,17 @@ if (!empty($PageOptions['P25PeerPage']['Show'])) {
     $P25Peers = ParseJournalPeers($PageOptions['P25PeerPage']);
 }
 
+$TETRAPeers = [];
+if (!empty($PageOptions['TETRAPeerPage']['Show'])) {
+    if (function_exists('BrewServerActive') && !BrewServerActive($PageOptions['TETRAPeerPage']['ServiceUnit'] ?? 'xlxd.service',
+                                                                 intval($PageOptions['TETRAPeerPage']['BrewPort'] ?? 8443))) {
+        $PageOptions['TETRAPeerPage']['Show']         = false;
+        $PageOptions['TETRAPeerPage']['NoBrewServer'] = true;
+    } else {
+        $TETRAPeers = ParseBrewPeers($PageOptions['TETRAPeerPage']);
+    }
+}
+
 if ($CallingHome['Active']) {
 
     $CallHomeNow = false;
@@ -262,6 +273,10 @@ if ($CallingHome['Active']) {
                 <li<?php echo ($_GET['show'] == "p25peers") ? ' class="active"' : ''; ?>><a href="./index.php?show=p25peers"><?php echo SafeOutput($PageOptions['P25PeerPage']['PageTitle']); ?>
                         (<?php echo intval(count($P25Peers)); ?>)</a></li>
                 <?php endif; ?>
+                <?php if (!empty($PageOptions['TETRAPeerPage']['Show'])): ?>
+                <li<?php echo ($_GET['show'] == "tetrapeers") ? ' class="active"' : ''; ?>><a href="./index.php?show=tetrapeers"><?php echo SafeOutput($PageOptions['TETRAPeerPage']['PageTitle']); ?>
+                        (<?php echo intval(count($TETRAPeers)); ?>)</a></li>
+                <?php endif; ?>
                 <li<?php echo ($_GET['show'] == "reflectors") ? ' class="active"' : ''; ?>><a
                             href="./index.php?show=reflectors">Reflectorlist</a></li>
                 <li<?php echo ($_GET['show'] == "liveircddb") ? ' class="active"' : ''; ?>><a
@@ -285,7 +300,7 @@ if ($CallingHome['Active']) {
                 $_GET['show'] = '';
             }
             $allowed_shows = ['users', 'repeaters', 'liveircddb', 'peers', 'reflectors',
-                              'ysfpeers', 'nxdnpeers', 'p25peers', ''];
+                              'ysfpeers', 'nxdnpeers', 'p25peers', 'tetrapeers', ''];
             if (!in_array($_GET['show'], $allowed_shows, true)) {
                 $_GET['show'] = '';
             }
@@ -319,6 +334,9 @@ if ($CallingHome['Active']) {
                     break;
                 case 'p25peers'   :
                     require_once("./pgs/p25peers.php");
+                    break;
+                case 'tetrapeers' :
+                    require_once("./pgs/tetrapeers.php");
                     break;
                 default           :
                     require_once("./pgs/users.php");
