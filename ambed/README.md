@@ -2,7 +2,7 @@
 
 AMBEd is the transcoder daemon for XLXd. It converts voice between the digital
 modes on a reflector, using DVSI hardware for AMBE and software vocoders for
-Codec2 and IMBE. It also evens out levels, so stations sound alike whichever
+Codec2, IMBE and TETRA ACELP. It also evens out levels, so stations sound alike whichever
 mode they use.
 
 Version 1.5.0
@@ -15,6 +15,7 @@ Version 1.5.0
 | AMBE2+ | DMR, YSF, NXDN | DVSI hardware |
 | Codec2 3200 bps | M17 | Software |
 | IMBE | P25 | Software |
+| ACELP | TETRA (Brew) | Software |
 
 DMR, YSF and NXDN share a codec, so voice between them isn't transcoded and
 AMBEd sees all three as DMR.
@@ -30,8 +31,14 @@ AMBEd sees all three as DMR.
 | M17 | P25 | Software decode, software encode |
 | P25 | D-Star, DMR/YSF/NXDN | Software decode, hardware encode |
 | P25 | M17 | Software decode, software encode |
+| TETRA | D-Star, DMR/YSF/NXDN | Software decode, hardware encode |
+| TETRA | P25 | Software decode, software encode |
+| D-Star, DMR/YSF/NXDN | TETRA | Hardware decode, software encode |
 
-An M17 or P25 input uses 2 hardware channels, one for each AMBE encoder.
+An M17, P25 or TETRA input uses 2 hardware channels, one for each AMBE encoder.
+
+xlxd asks for three outputs per stream. For a D-Star or DMR input the third is
+TETRA while xlxd has a TETRA radio connected, and P25 the rest of the time.
 
 ## Hardware
 
@@ -79,16 +86,24 @@ An M17 or P25 input uses 2 hardware channels, one for each AMBE encoder.
    This installs to `/ambed`. `ambed.ini` is only copied if there isn't one
    already, so your tuning is kept.
 
+   The TETRA codec ([outerplane/tetra-codec](https://github.com/outerplane/tetra-codec))
+   is derived from ETSI reference code, so it isn't stored here. The first
+   `make` runs `octetra/fetch-octetra.sh`, which clones a pinned commit and
+   checks every file's MD5, so the build machine needs `git` and internet
+   access. Later builds reuse the fetched copy.
+
 Always run `make clean` first after updating. The makefile doesn't track
 header changes, so a plain `make` can link old and new code together.
 
 ## Running
 
 ```
-ambed [ambed.ini]
+ambed [ambed.ini | listen-ip]
 ```
 
-Everything is set in `ambed.ini`. Set `LISTEN_IP` first: `127.0.0.1` if xlxd is on
+Everything is set in `ambed.ini`. A listen IP as the only argument, as older
+launchers such as multi-reflector use (`ambed 0.0.0.0`), also works and sets
+`LISTEN_IP`. Set `LISTEN_IP` first: `127.0.0.1` if xlxd is on
 the same machine, otherwise the machine's own address. Without the file AMBEd
 uses the defaults in `main.h` and listens on `127.0.0.1`.
 
@@ -187,10 +202,12 @@ A bad value is logged and ignored, and the value in use stays.
 | `DMR_TO_PCM` | -1.5 dB | DMR, YSF and NXDN decode gain |
 | `M17_TO_PCM` | -10.75 dB | M17 decode gain |
 | `P25_TO_PCM` | -3.75 dB | P25 decode gain |
+| `ACELP_TO_PCM` | 0 dB | TETRA decode gain |
 | `PCM_TO_DSTAR` | +11.5 dB | D-Star encode gain |
 | `PCM_TO_DMR` | 0 dB | DMR, YSF and NXDN encode gain |
 | `PCM_TO_M17` | +5.25 dB | M17 encode gain |
 | `PCM_TO_P25` | +0.75 dB | P25 encode gain |
+| `PCM_TO_ACELP` | 0 dB | TETRA encode gain |
 | `USE_AGC` | 1 | AGC on or off |
 | `AGC_TARGET` | -41 dBFS | Speech peak level to aim for |
 | `AGC_CLAMPING` | 9 dB | Most the gain can move either way, 0 leaves the audio alone |

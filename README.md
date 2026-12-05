@@ -105,18 +105,26 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 
 ## Important: AMBEd Update Required for XLX v2.6.0+
 
-**If you are upgrading to XLX v2.6.0 or later, you MUST also update your AMBEd (AMBE transcoder daemon).**
+**If you are upgrading to XLX v2.6.0 or later, you MUST also update your AMBEd (AMBE transcoder daemon).** This repository contains XLX v2.7.0 and AMBEd v1.5.0, and they should always be built and updated together.
 
 ### Version Compatibility
 
 | XLX Version | AMBEd Version | Transcoding Support |
 |-------------|---------------|---------------------|
-| v2.6.0+ | v1.4.0+ | Full support (D-Star/DMR/YSF ↔ M17 ↔ P25) |
+| v2.7.0 (this repository) | v1.5.0 (this repository) | Full support (D-Star/DMR/YSF/NXDN ↔ M17 ↔ P25 ↔ TETRA) |
+| v2.6.0+ | v1.4.0+ | Full support except TETRA (D-Star/DMR/YSF ↔ M17 ↔ P25) |
 | v2.6.0+ | v1.3.x | D-Star ↔ DMR only (no M17/P25) |
 | v2.5.x | v1.3.x | D-Star ↔ DMR only |
-| v2.7.0 with TETRA (`brew-tetra` branch) | v1.5.x from the **same** branch | Full support + TETRA (D-Star/DMR/YSF/NXDN/P25 ↔ TETRA) |
 
-**AMBEd v1.4.0** includes:
+**AMBEd v1.5.0** adds:
+- `ambed.ini` config file, reloaded every 3 minutes, so levels can be tuned without a rebuild or restart. Run it as `ambed /ambed/ambed.ini`; a listen IP as the only argument (`ambed 0.0.0.0`) still works too
+- One audio chain for every path: decode → `<MODE>_TO_PCM` → bandpass filter → AGC → `PCM_TO_<MODE>` → encode
+- A speaker-levelling AGC, rebuilt for each stream
+- In this repository, a TETRA ACELP software vocoder (encode and decode) for the Brew server, fetched at build time (see [Building AMBEd with TETRA Support](#building-ambed-with-tetra-support))
+
+See the [AMBEd README](ambed/README.md) and the [Audio Tuning Guide](AUDIO-TUNING.md) for the settings.
+
+**AMBEd v1.4.0** added:
 - Codec2 software vocoder for M17 transcoding (encode and decode)
 - IMBE software vocoder for P25 transcoding (encode and decode)
 - Multi-codec response protocol supporting up to 3 output codecs per stream
@@ -124,11 +132,10 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 - DSCP/QoS marking for voice packets (configurable, default EF/46)
 - Byte-order fix for DVSI hardware PCM output
 
-**TETRA (Brew) support** needs xlxd and AMBEd built from the same branch, updated together:
-- AMBEd adds a TETRA ACELP software vocoder (encode and decode), fetched at build time (see [Building AMBEd with TETRA Support](#building-ambed-with-tetra-support))
-- While a TETRA radio is connected, xlxd asks AMBEd for TETRA audio as the third output, and AMBEd answers with a larger reply that only the matching xlxd understands
-- An older AMBEd doesn't know the TETRA codec, so with a TETRA radio connected its D-Star/DMR transcoding can fail. An older xlxd ignores the new replies, so D-Star/DMR → TETRA stays silent
-- When upgrading, deploy xlxd first, then AMBEd
+**TETRA (Brew) support** needs this repository's xlxd and AMBEd, updated together:
+- While a TETRA radio is connected, xlxd asks AMBEd for TETRA audio as the third output, which an AMBEd without the TETRA vocoder can't provide. D-Star/DMR transcoding can then fail while the TETRA radio is on
+- An older xlxd never asks for TETRA audio, so D-Star/DMR → TETRA stays silent
+- Update AMBEd first, then xlxd, as in the steps below
 
 ### Upgrade Steps
 
@@ -145,13 +152,15 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
    make clean && make && make install
    ```
 
-3. Restart both services:
+   The first build needs `git` and internet access, to fetch the TETRA codec. `make install` only copies `ambed.ini` if there isn't one already, so your tuning is kept.
+
+3. Restart both services, AMBEd first:
    ```bash
    systemctl restart ambed
    systemctl restart xlxd
    ```
 
-### Current Transcoding Support (v2.6.0 + AMBEd v1.4.0)
+### Current Transcoding Support (v2.7.0 + AMBEd v1.5.0)
 
 | Path | Status | Notes |
 |------|--------|-------|
@@ -164,7 +173,7 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 | P25 → D-Star | Working | Software IMBE decode + hardware AMBE+ encode |
 | P25 → DMR/YSF/NXDN | Working | Software IMBE decode + hardware AMBE2+ encode |
 | P25 → M17 | Working | Software IMBE decode + software Codec2 encode |
-| D-Star/DMR/YSF → P25 | Working | Hardware AMBE decode + software IMBE encode |
+| D-Star/DMR/YSF → P25 | Working | Hardware AMBE decode + software IMBE encode, except while a TETRA radio is connected (see [Transcoder Slots](#transcoder-slots)) |
 | M17 → P25 | Working | Software Codec2 decode + software IMBE encode |
 | TETRA → D-Star/DMR/YSF/NXDN | Working | Software ACELP decode + hardware AMBE encode |
 | TETRA → P25 | Working | Software ACELP decode + software IMBE encode |
@@ -539,7 +548,7 @@ CPacketQueue (base)
 
 Most protocol handlers use a split RX/TX thread architecture. The receive thread (RxTask) handles inbound packets, stream open/close, and timeout detection. The transmit thread (TxTask) handles outbound packet queuing, keepalives, and peer management, waking via a condition variable when packets are queued.
 
-**Split RX/TX threads:** DExtra (XRF), DPlus (REF), DCS, M17, YSF, NXDN, P25
+**Split RX/TX threads:** DExtra (XRF), DPlus (REF), DCS, M17, YSF, NXDN, P25, Brew (TETRA)
 **Single thread (legacy):** XLX interlink, DMR+ (DMRplus), DMR MMDVM
 
 This separation was introduced to prevent transmission tail loss — in the original single-threaded design, time spent processing outbound packets could delay reception of inbound packets, causing the final frames of a transmission to be missed or the stream to time out prematurely. With split threads, the RX path is never blocked by TX processing.
@@ -1129,7 +1138,7 @@ sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
 - If audio is poor, check ambed connectivity and DVSI hardware
 
 ### Transcoding not working
-- Verify AMBEd v1.4.0+ is running and connected
+- Verify AMBEd v1.5.0 from this repository is running and connected
 - Check console output for codec stream creation messages
 - Ensure Codec2 library initialized correctly in ambed
 
@@ -1138,6 +1147,14 @@ sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
 - Check that outbound UDP to the P25 reflector port is not blocked
 - AMBEd v1.4.0+ is required for IMBE software vocoder support
 - Check ambed startup output for "Software vocoders : X IMBE (P25), X Codec2 (M17)"
+
+### TETRA (Brew) issues
+- FlowStation can't connect: check TCP 8443 is open, `tls = false`, and that `host` reaches the reflector directly (not through a Cloudflare-proxied name)
+- Radios don't appear on the TETRA Peers page: check the xlxd log for `[Brew] subscriber ... registered` and `affiliated GSSI ... -> module`
+- A GSSI shows `-> module -`: it is outside 4001-4026, so it doesn't map to a module
+- TETRA radio shows the caller but plays nothing from D-Star/DMR: check the AMBEd log for `ACELP software encoding enabled for stream` when the call starts. If it's missing, AMBEd is older than xlxd
+- TETRA talkers show as the reflector's callsign: the ISSI isn't in the DMR ID database
+- P25 listeners hear nothing from D-Star/DMR: expected while a TETRA radio is connected (see [Transcoder Slots](#transcoder-slots))
 
 ### REF peering issues
 - Verify the REF hostname and port are correct in xlxd.interlink (default port 20001)
@@ -1238,6 +1255,13 @@ GPL v3 - See LICENSE file for details.
 - **Jonathan Naylor (G4KLX)** - ircDDBGateway (https://github.com/g4klx/ircDDBGateway)
   - DCS protocol reference implementation
 
+### TETRA (Brew) Server
+- **Dave (M0UPM)** - Brew server implementation for XLX
+  - TETRA base stations connect to XLX directly over Brew
+  - TETRA ACELP transcoding in AMBEd, in both directions
+  - TETRA Peers dashboard page
+- **FlowStation** (https://github.com/razvanzeces/flowstation) - Brew client used as the protocol reference
+
 ### Voice Codecs
 
 #### Codec2 (M17 Voice Codec)
@@ -1250,12 +1274,19 @@ GPL v3 - See LICENSE file for details.
 - 88-bit frames (11 bytes) per 20ms voice frame
 - Used for P25 reflector peering support
 
+#### ACELP (TETRA Voice Codec)
+- **outerplane/tetra-codec** (https://github.com/outerplane/tetra-codec) - TETRA ACELP codec, based on the ETSI EN 300 395-2 reference code
+- Fetched at build time and not stored in this repository
+- 137-bit frames per 30 ms; Brew carries two per 60 ms message
+
 ### Reference Projects
 
 | Project | Author | Used For |
 |---------|--------|----------|
 | [Codec2](https://github.com/drowe67/codec2) | VK5DGR | M17 voice codec |
 | [OP25](https://github.com/osmocom/op25) | Osmocom | P25 IMBE voice codec |
+| [tetra-codec](https://github.com/outerplane/tetra-codec) | outerplane | TETRA ACELP voice codec |
+| [FlowStation](https://github.com/razvanzeces/flowstation) | razvanzeces | Brew protocol reference |
 
 ---
 
