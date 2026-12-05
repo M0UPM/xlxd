@@ -970,6 +970,39 @@ D-Star, DMR, YSF, NXDN and P25 users on the reflector's modules.
   software for P25. In the other direction, D-Star/DMR/YSF/NXDN audio is
   encoded to ACELP in software.
 
+Each Brew voice message carries 60 ms of audio, so AMBEd turns one TETRA
+message into three 20 ms AMBE frames, and three AMBE frames back into one
+TETRA message:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                  TETRA ↔ DMR/D-Star Transcoding (via AMBEd)                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│   TETRA Radio                   AMBEd                      DMR/D-Star       │
+│   (ACELP)                    (transcoder)                    (AMBE)         │
+│        │                          │                           │             │
+│        ▼                          ▼                           ▼             │
+│   ┌─────────┐              ┌─────────────┐              ┌─────────┐         │
+│   │  ACELP  │─────────────▶│    ACELP    │              │ 3 x AMBE│         │
+│   │ message │              │   Decode    │─────────────▶│  Frames │         │
+│   │(35 bytes│              │  (software) │   DVSI HW    │(9 bytes │         │
+│   │  60 ms) │              │      ↓      │   Encode     │ 20 ms)  │         │
+│   └─────────┘              │  PCM 60 ms  │              └─────────┘         │
+│                            │  ↓ 3 x 20ms │                                  │
+│   ┌─────────┐              │      ↓      │              ┌─────────┐         │
+│   │  ACELP  │◀─────────────│    ACELP    │              │ 3 x AMBE│         │
+│   │ message │              │   Encode    │◀─────────────│  Frames │         │
+│   │(35 bytes│              │  (software) │   DVSI HW    │(9 bytes │         │
+│   │  60 ms) │              └─────────────┘   Decode     │ 20 ms)  │         │
+│   └─────────┘                                           └─────────┘         │
+│                                                                             │
+│   One Brew message = 2 ACELP frames (2 x 137 bits) = 60 ms = 3 AMBE frames  │
+│                                                                             │
+│                        USES DVSI HARDWARE CHANNELS                          │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
 ### Connecting a FlowStation Base Station
 
 Add a `[brew]` section to the FlowStation `config.toml`, pointing at your
