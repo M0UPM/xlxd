@@ -21,6 +21,7 @@ The sources are published under GPL Licenses.
 - **XRF**: XRF/DExtra Reflector Peering (peer-only, same AMBE+ codec as D-Star - no transcoding needed)
 - **DCS**: DCS Reflector Peering (peer-only, same AMBE+ codec as D-Star - no transcoding needed)
 - **M17**: Full M17 protocol support with Codec2 software transcoding
+- **TETRA**: Brew server for FlowStation/BlueStation TETRA base stations (ACELP software transcoding in AMBEd)
 - **XLX Interlink**: Protocol for linking reflectors (revision 3 with M17 Codec2 support)
 
 ---
@@ -158,6 +159,9 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 | P25 → M17 | Working | Software IMBE decode + software Codec2 encode |
 | D-Star/DMR/YSF → P25 | Working | Hardware AMBE decode + software IMBE encode |
 | M17 → P25 | Working | Software Codec2 decode + software IMBE encode |
+| TETRA → D-Star/DMR/YSF/NXDN | Working | Software ACELP decode + hardware AMBE encode |
+| TETRA → P25 | Working | Software ACELP decode + software IMBE encode |
+| D-Star/DMR/YSF/NXDN → TETRA | Working | Hardware AMBE decode + software ACELP encode, while a TETRA base station is connected (see [TETRA (Brew) Support](#tetra-brew-support)) |
 
 ### DMR/YSF/NXDN Audio Level Balancing
 
@@ -414,6 +418,7 @@ XLX Server requires the following ports to be open and forwarded properly:
 | 12345-12346 | UDP | Icom Terminal |
 | 40000 | UDP | Icom Terminal DV |
 | 21110 | UDP | Yaesu IMRS |
+| 8443 | TCP | TETRA Brew server (FlowStation/BlueStation) |
 
 ---
 
@@ -933,6 +938,141 @@ XLX (client)                           DCS (server)
 - D-Star traffic flows directly without transcoding
 - Other modes (DMR, YSF, M17, etc.) are transcoded via AMBEd
 - XLX identifies itself using its configured callsign
+
+---
+
+## TETRA (Brew) Support
+
+xlxd includes a Brew server, so a TETRA base station running
+[FlowStation](https://github.com/razvanzeces/flowstation) (or BlueStation) can
+connect to the reflector directly, the same way it would connect to
+TetraPack or BrandMeister. TETRA radios on that base station then talk to
+D-Star, DMR, YSF, NXDN and P25 users on the reflector's modules.
+
+### How It Works
+
+- xlxd listens for Brew connections on **TCP 8443** (plain WebSocket, `ws://`).
+- The base station logs in with HTTP Digest. The reflector is
+  **passwordless**: the username identifies the station, and any password is
+  accepted (the same ID-based trust as the DMR/YSF/NXDN/P25 protocols).
+- Each TETRA talk group (GSSI) maps to one reflector module, using the same
+  4000-block convention as DMR: **GSSI 4001 = module A, 4002 = B … 4026 = Z**.
+  4000 is not used.
+- Voice is transcoded by AMBEd: TETRA ACELP is decoded in software, then
+  encoded to AMBE+/AMBE2+ by the DVSI hardware for D-Star/DMR, and to IMBE in
+  software for P25. In the other direction, D-Star/DMR/YSF/NXDN audio is
+  encoded to ACELP in software.
+
+### Connecting a FlowStation Base Station
+
+Add a `[brew]` section to the FlowStation `config.toml`, pointing at your
+reflector:
+
+```toml
+[brew]
+host = "xlx.example.org"    # your reflector's hostname or IP
+port = 8443
+tls = false                 # xlxd serves plain ws://
+username = 123456700        # your station's ID
+password = "anything"       # not checked by xlxd
+```
+
+Restart FlowStation. The xlxd log shows the backhaul connecting, then each
+radio as it registers and joins a talk group:
+
+```
+[Brew] subscriber 2357263 registered from 203.0.113.10
+[Brew] 2357263 affiliated GSSI 4002 -> module B
+```
+
+Notes:
+
+- Point `host` at an address that reaches the reflector directly. A
+  Cloudflare-proxied hostname won't pass port 8443.
+- For an encrypted connection, put a TLS reverse proxy (e.g. Apache or nginx
+  with your existing certificate) in front of port 8443 and set `tls = true`.
+- Don't include 4001-4026 in FlowStation's `local_ssi_ranges`, or that traffic
+  stays inside the cell and never reaches the reflector.
+- There is no per-station access control yet: any FlowStation that can reach
+  port 8443 can connect. Restrict the port in your firewall if you need to.
+
+### Talk Groups on the TETRA Radio
+
+Program a talk group in the radio's codeplug for each module you want to use,
+with the GSSI from this table:
+
+| Module | GSSI | | Module | GSSI |
+|--------|------|-|--------|------|
+| A | 4001 | | N | 4014 |
+| B | 4002 | | O | 4015 |
+| C | 4003 | | P | 4016 |
+| D | 4004 | | Q | 4017 |
+| E | 4005 | | R | 4018 |
+| F | 4006 | | S | 4019 |
+| G | 4007 | | T | 4020 |
+| H | 4008 | | U | 4021 |
+| I | 4009 | | V | 4022 |
+| J | 4010 | | W | 4023 |
+| K | 4011 | | X | 4024 |
+| L | 4012 | | Y | 4025 |
+| M | 4013 | | Z | 4026 |
+
+Select the talk group on the radio and it affiliates to that module. Only
+modules enabled on your reflector carry traffic. GSSI 4002 and DMR talk group
+4002 land in the same room (module B), so TETRA and DMR users on that number
+hear each other.
+
+Use the radio user's DMR ID as the radio's ISSI. xlxd looks the ID up in the
+DMR ID database to get the callsign shown to D-Star/DMR users and on the
+dashboard (with suffix `TETR`). An ID that isn't in the database shows as the
+reflector's own callsign.
+
+When a D-Star or DMR user talks, the TETRA radio shows their DMR ID as the
+caller.
+
+### Transcoder Slots
+
+AMBEd returns three output codecs per stream. For D-Star and DMR/YSF/NXDN
+sources, the third slot is used for **TETRA while at least one TETRA radio is
+connected**, and for P25 otherwise. So while TETRA is in use, P25 listeners
+don't receive D-Star/DMR/YSF/NXDN audio. TETRA → P25 and P25 → everything
+else are unaffected.
+
+### Building AMBEd with TETRA Support
+
+AMBEd decodes and encodes ACELP with
+[outerplane/tetra-codec](https://github.com/outerplane/tetra-codec). The
+codec is derived from the ETSI reference code, so it is not stored in this
+repository: `make` in `ambed/` runs `octetra/fetch-octetra.sh`, which clones a
+pinned commit and checks every file's MD5 before building. The build machine
+needs `git` and internet access the first time. Rebuild and deploy AMBEd
+along with xlxd, since the TETRA replies need a matching xlxd.
+
+### Dashboard
+
+dashboard2 has a **TETRA Peers** page listing connected radios (ISSI, IP and
+talk group). Enable it in `pgs/config.inc.php`:
+
+```php
+$PageOptions['TETRAPeerPage']['Show']        = true;
+$PageOptions['TETRAPeerPage']['ServiceUnit'] = 'xlxd.service';
+$PageOptions['TETRAPeerPage']['BrewPort']    = 8443;
+```
+
+Like the YSF/NXDN/P25 peer pages, it reads the systemd journal, so the web
+server user must be able to read it:
+
+```bash
+sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
+```
+
+### Source Files for TETRA Support
+
+- `src/cbrewprotocol.cpp/h` - Brew protocol: subscribers, talk groups, calls, voice
+- `src/cbrewwsserver.cpp/h` - WebSocket server and Digest login
+- `src/cbrewdefines.h` - Brew constants (port, message types)
+- `ambed/cacelpcodec.cpp/h` - ACELP codec wrapper
+- `ambed/octetra/fetch-octetra.sh` - fetches the TETRA codec at build time
 
 ---
 
