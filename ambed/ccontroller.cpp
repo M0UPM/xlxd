@@ -129,6 +129,7 @@ void CController::Task(void)
     uint8       CodecOut1;
     uint8       CodecOut2;
     uint8       CodecOut3;
+    uint8       CodecOut4;
     uint16      StreamId;
     CStream     *Stream;
 
@@ -136,16 +137,17 @@ void CController::Task(void)
     if ( m_Socket.Receive(&Buffer, &Ip, 20) != -1 )
     {
         // crack packet
-        if ( IsValidOpenstreamPacket(Buffer, &Callsign, &CodecIn, &CodecOut1, &CodecOut2, &CodecOut3) )
+        if ( IsValidOpenstreamPacket(Buffer, &Callsign, &CodecIn, &CodecOut1, &CodecOut2, &CodecOut3, &CodecOut4) )
         {
             std::cout << "Stream Open from " << Callsign << " at " << Ip
                       << " CodecIn=" << (int)CodecIn
                       << " Out1=" << (int)CodecOut1
                       << " Out2=" << (int)CodecOut2
-                      << " Out3=" << (int)CodecOut3 << std::endl;
+                      << " Out3=" << (int)CodecOut3
+                      << " Out4=" << (int)CodecOut4 << std::endl;
 
             // try create the stream
-            Stream = OpenStream(Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3);
+            Stream = OpenStream(Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3, CodecOut4);
             
             // send back details
             if ( Stream != NULL )
@@ -210,7 +212,7 @@ void CController::Task(void)
 ////////////////////////////////////////////////////////////////////////////////////////
 // streams management
 
-CStream *CController::OpenStream(const CCallsign &Callsign, const CIp &Ip, uint8 CodecIn, uint8 CodecOut1, uint8 CodecOut2, uint8 CodecOut3)
+CStream *CController::OpenStream(const CCallsign &Callsign, const CIp &Ip, uint8 CodecIn, uint8 CodecOut1, uint8 CodecOut2, uint8 CodecOut3, uint8 CodecOut4)
 {
     CStream *stream = NULL;
 
@@ -248,7 +250,7 @@ CStream *CController::OpenStream(const CCallsign &Callsign, const CIp &Ip, uint8
     }
 
     // create a new stream
-    stream = new CStream(m_uiLastStreamId, Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3);
+    stream = new CStream(m_uiLastStreamId, Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3, CodecOut4);
     if ( stream->Init(g_Config.GetListenPort()+m_uiLastStreamId) )
     {
         std::cout << "Opened stream " << m_uiLastStreamId << std::endl;
@@ -334,13 +336,28 @@ bool CController::IsValidKeepAlivePacket(const CBuffer &Buffer, CCallsign *Calls
     return valid;
 }
 
-bool CController::IsValidOpenstreamPacket(const CBuffer &Buffer, CCallsign *Callsign, uint8 *CodecIn, uint8 *CodecOut1, uint8 *CodecOut2, uint8 *CodecOut3)
+bool CController::IsValidOpenstreamPacket(const CBuffer &Buffer, CCallsign *Callsign, uint8 *CodecIn, uint8 *CodecOut1, uint8 *CodecOut2, uint8 *CodecOut3, uint8 *CodecOut4)
 {
     uint8 tag[] = { 'A','M','B','E','D','O','S' };
 
     bool valid = false;
+    *CodecOut4 = CODEC_NONE;    // only the 20-byte format has a fourth output
+    // 4 output codecs format: 20 bytes. The fourth is TETRA (ACELP), asked
+    // for on a D-Star/DMR input alongside P25 while a TETRA radio is connected.
+    if ( (Buffer.size() == 20) && (Buffer.Compare(tag, sizeof(tag)) == 0) )
+    {
+        Callsign->SetCallsign(&(Buffer.data()[7]), 8);
+        *CodecIn = Buffer.data()[15];
+        *CodecOut1 = Buffer.data()[16];
+        *CodecOut2 = Buffer.data()[17];
+        *CodecOut3 = Buffer.data()[18];
+        *CodecOut4 = Buffer.data()[19];
+
+        valid = Callsign->IsValid() && IsValidCodecIn(*CodecIn) && IsValidCodecOut(*CodecOut1) &&
+                IsValidCodecOut(*CodecOut2) && IsValidCodecOut(*CodecOut3) && (*CodecOut4 == CODEC_ACELP);
+    }
     // New format: 19 bytes with 3 output codecs
-    if ( (Buffer.size() == 19) && (Buffer.Compare(tag, sizeof(tag)) == 0) )
+    else if ( (Buffer.size() == 19) && (Buffer.Compare(tag, sizeof(tag)) == 0) )
     {
         // get callsign here
         Callsign->SetCallsign(&(Buffer.data()[7]), 8);

@@ -37,8 +37,8 @@ AMBEd sees all three as DMR.
 
 An M17, P25 or TETRA input uses 2 hardware channels, one for each AMBE encoder.
 
-xlxd asks for three outputs per stream. For a D-Star or DMR input the third is
-TETRA while xlxd has a TETRA radio connected, and P25 the rest of the time.
+xlxd asks for three outputs per stream. For a D-Star or DMR input it adds a
+fourth, TETRA, while xlxd has a TETRA radio connected, so P25 keeps its audio.
 
 ## Hardware
 

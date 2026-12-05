@@ -133,7 +133,7 @@ See the [AMBEd README](ambed/README.md) and the [Audio Tuning Guide](AUDIO-TUNIN
 - Byte-order fix for DVSI hardware PCM output
 
 **TETRA (Brew) support** needs this repository's xlxd and AMBEd, updated together:
-- While a TETRA radio is connected, xlxd asks AMBEd for TETRA audio as the third output, which an AMBEd without the TETRA vocoder can't provide. D-Star/DMR transcoding can then fail while the TETRA radio is on
+- While a TETRA radio is connected, xlxd asks AMBEd for TETRA audio as a fourth output, which an AMBEd without the TETRA vocoder doesn't understand. D-Star/DMR transcoding can then fail while the TETRA radio is on
 - An older xlxd never asks for TETRA audio, so D-Star/DMR → TETRA stays silent
 - Update AMBEd first, then xlxd, as in the steps below
 
@@ -173,7 +173,7 @@ See the [AMBEd README](ambed/README.md) and the [Audio Tuning Guide](AUDIO-TUNIN
 | P25 → D-Star | Working | Software IMBE decode + hardware AMBE+ encode |
 | P25 → DMR/YSF/NXDN | Working | Software IMBE decode + hardware AMBE2+ encode |
 | P25 → M17 | Working | Software IMBE decode + software Codec2 encode |
-| D-Star/DMR/YSF → P25 | Working | Hardware AMBE decode + software IMBE encode, except while a TETRA radio is connected (see [Transcoder Slots](#transcoder-slots)) |
+| D-Star/DMR/YSF → P25 | Working | Hardware AMBE decode + software IMBE encode |
 | M17 → P25 | Working | Software Codec2 decode + software IMBE encode |
 | TETRA → D-Star/DMR/YSF/NXDN | Working | Software ACELP decode + hardware AMBE encode |
 | TETRA → P25 | Working | Software ACELP decode + software IMBE encode |
@@ -1079,13 +1079,13 @@ reflector's own callsign.
 When a D-Star or DMR user talks, the TETRA radio shows their DMR ID as the
 caller.
 
-### Transcoder Slots
+### Transcoder Outputs
 
-AMBEd returns three output codecs per stream. For D-Star and DMR/YSF/NXDN
-sources, the third slot is used for **TETRA while at least one TETRA radio is
-connected**, and for P25 otherwise. So while TETRA is in use, P25 listeners
-don't receive D-Star/DMR/YSF/NXDN audio. TETRA → P25 and P25 → everything
-else are unaffected.
+AMBEd normally returns three output codecs per stream. For D-Star and
+DMR/YSF/NXDN sources, xlxd asks for **TETRA as a fourth output while at least
+one TETRA radio is connected**, so every mode, P25 included, hears the call.
+The TETRA encoder runs in software, so it doesn't use any DVSI hardware
+channels, and it is only switched on while TETRA radios are connected.
 
 ### Building AMBEd with TETRA Support
 
@@ -1154,7 +1154,6 @@ sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
 - A GSSI shows `-> module -`: it is outside 4001-4026, so it doesn't map to a module
 - TETRA radio shows the caller but plays nothing from D-Star/DMR: check the AMBEd log for `ACELP software encoding enabled for stream` when the call starts. If it's missing, AMBEd is older than xlxd
 - TETRA talkers show as the reflector's callsign: the ISSI isn't in the DMR ID database
-- P25 listeners hear nothing from D-Star/DMR: expected while a TETRA radio is connected (see [Transcoder Slots](#transcoder-slots))
 
 ### REF peering issues
 - Verify the REF hostname and port are correct in xlxd.interlink (default port 20001)

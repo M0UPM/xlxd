@@ -85,7 +85,7 @@ static bool BoundedJoin(std::thread *t, int timeoutMs)
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
 
-CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3)
+CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3, uint8 uiCodecOut4)
 {
     m_bStopThread = false;
     m_pThread = NULL;
@@ -95,6 +95,7 @@ CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCod
     m_uiCodecOut1 = uiCodecOut1;
     m_uiCodecOut2 = uiCodecOut2;
     m_uiCodecOut3 = uiCodecOut3;
+    m_uiCodecOut4 = uiCodecOut4;
     m_uiAcelpOutCntr = 0;
     m_bConnected = false;
     m_fPingMin = -1;
@@ -594,6 +595,7 @@ void CCodecStream::Task(void)
     uint8   Ambe1[AMBE_FRAME_SIZE];
     uint8   Ambe2[AMBE_FRAME_SIZE];
     uint8   Ambe3[1 + ACELP_SIZE];      // largest 3rd output: TETRA valid flag + ACELP
+    uint8   Ambe4[1 + ACELP_SIZE];      // 4th output: TETRA valid flag + ACELP
     uint8   DStarSync[] = { 0x55,0x2D,0x16 };
 
     // ---- Phase 1: handle ambed response (lookup + slot-fill in place) ----
@@ -611,7 +613,8 @@ void CCodecStream::Task(void)
     // regardless of arrival order or interleaved drops.
     if ( m_Socket.Receive(&Buffer, &Ip, 5) != -1 )
     {
-        if ( IsValidAmbePacket(Buffer, Ambe1, Ambe2, Ambe3) )
+        ::memset(Ambe4, 0, sizeof(Ambe4));
+        if ( IsValidAmbePacket(Buffer, Ambe1, Ambe2, Ambe3, Ambe4) )
         {
             m_TimeoutTimer.Now();
 
@@ -707,6 +710,7 @@ void CCodecStream::Task(void)
                 fillIfMissing(m_uiCodecOut1, Ambe1);
                 fillIfMissing(m_uiCodecOut2, Ambe2);
                 fillIfMissing(m_uiCodecOut3, Ambe3);
+                fillIfMissing(m_uiCodecOut4, Ambe4);
                 m_PendingTranscode.erase(it);
             }
             else
@@ -1260,7 +1264,7 @@ void CCodecStream::Task(void)
 ////////////////////////////////////////////////////////////////////////////////////////
 /// packet decoding helpers
 
-bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 *Ambe2, uint8 *Ambe3)
+bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 *Ambe2, uint8 *Ambe3, uint8 *Ambe4)
 {
     bool valid = false;
 
@@ -1281,6 +1285,24 @@ bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 
             ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
             // third output is 11 bytes (IMBE)
             ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), IMBE_SIZE);
+            valid = true;
+        }
+    }
+    // TETRA 4-codec response (D-Star/DMR input, P25 3rd + ACELP 4th output):
+    // the 32-byte 3-codec layout + codec4(1) + valid(1) + acelp(35) = 69 bytes.
+    else if ( Buffer.size() == TRANSCODER_PACKET_SIZE_4CODEC_ACELP )
+    {
+        uint8 codec1 = Buffer.data()[TRANSCODER_PACKET_CODEC_OFFSET];
+        uint8 codec2 = Buffer.data()[TRANSCODER_PACKET_CODEC2_OFFSET];
+        uint8 codec3 = Buffer.data()[TRANSCODER_PACKET_CODEC3_OFFSET];
+        uint8 codec4 = Buffer.data()[TRANSCODER_PACKET_CODEC4_OFFSET];
+
+        if ( codec1 == m_uiCodecOut1 && codec2 == m_uiCodecOut2 && codec3 == m_uiCodecOut3 && codec4 == m_uiCodecOut4 )
+        {
+            ::memcpy(Ambe1, &(Buffer.data()[TRANSCODER_PACKET_AMBE1_OFFSET]), AMBE_FRAME_SIZE);
+            ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
+            ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), IMBE_SIZE);
+            ::memcpy(Ambe4, &(Buffer.data()[TRANSCODER_PACKET_AMBE4_OFFSET]), 1 + ACELP_SIZE);
             valid = true;
         }
     }

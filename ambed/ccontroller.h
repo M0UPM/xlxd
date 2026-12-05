@@ -55,7 +55,7 @@ public:
     void SetListenIp(const CIp &ip)     { m_Ip = ip; }
 
     // streams management
-    CStream *OpenStream(const CCallsign &, const CIp &, uint8, uint8, uint8, uint8);
+    CStream *OpenStream(const CCallsign &, const CIp &, uint8, uint8, uint8, uint8, uint8);
     void CloseStream(CStream *);
     void CloseStream(uint16);
 
@@ -66,7 +66,7 @@ public:
 protected:
     // packet decoding helpers
     bool IsValidKeepAlivePacket(const CBuffer &, CCallsign *);
-    bool IsValidOpenstreamPacket(const CBuffer &, CCallsign *, uint8 *, uint8 *, uint8 *, uint8 *);
+    bool IsValidOpenstreamPacket(const CBuffer &, CCallsign *, uint8 *, uint8 *, uint8 *, uint8 *, uint8 *);
     bool IsValidClosestreamPacket(const CBuffer &, uint16 *);
     
     // packet encoding helpers

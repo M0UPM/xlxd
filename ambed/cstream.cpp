@@ -64,6 +64,7 @@ CStream::CStream()
     m_uiCodecOut1 = CODEC_NONE;
     m_uiCodecOut2 = CODEC_NONE;
     m_uiCodecOut3 = CODEC_NONE;
+    m_uiCodecOut4 = CODEC_NONE;
     m_iActivityTimeout = g_Config.GetTuning().iStreamTimeout;
     m_bStopThread = false;
     m_pThread = NULL;
@@ -85,7 +86,7 @@ CStream::CStream()
     m_nCodec2QueueSize = 0;
 }
 
-CStream::CStream(uint16 uiId, const CCallsign &Callsign, const CIp &Ip, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3)
+CStream::CStream(uint16 uiId, const CCallsign &Callsign, const CIp &Ip, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3, uint8 uiCodecOut4)
 {
     m_uiId = uiId;
     m_Callsign = Callsign;
@@ -95,6 +96,7 @@ CStream::CStream(uint16 uiId, const CCallsign &Callsign, const CIp &Ip, uint8 ui
     m_uiCodecOut1 = uiCodecOut1;
     m_uiCodecOut2 = uiCodecOut2;
     m_uiCodecOut3 = uiCodecOut3;
+    m_uiCodecOut4 = uiCodecOut4;
     m_iActivityTimeout = g_Config.GetTuning().iStreamTimeout;
     m_bStopThread = false;
     m_pThread = NULL;
@@ -299,8 +301,8 @@ bool CStream::Init(uint16 uiPort)
                     std::cout << "IMBE software encoding enabled for stream" << std::endl;
                 }
 
-                // Enable TETRA ACELP encoding if third output is ACELP
-                if (m_uiCodecOut3 == CODEC_ACELP)
+                // Enable TETRA ACELP encoding if ACELP is the third or fourth output
+                if (WantsAcelp())
                 {
                     m_VocodecChannel->EnableAcelp(true);
                     std::cout << "ACELP software encoding enabled for stream" << std::endl;
@@ -612,7 +614,7 @@ void CStream::Task(void)
         {
             bool codec2Ready = (m_uiCodecOut2 != CODEC_CODEC2) || m_VocodecChannel->HasCodec2Data();
             bool imbeReady   = (m_uiCodecOut3 != CODEC_IMBE)   || m_VocodecChannel->HasImbeData();
-            bool acelpReady  = (m_uiCodecOut3 != CODEC_ACELP)  || m_VocodecChannel->HasAcelpData();
+            bool acelpReady  = !WantsAcelp() || m_VocodecChannel->HasAcelpData();
 
             if ( codec2Ready && imbeReady && acelpReady )
             {
@@ -650,7 +652,7 @@ void CStream::Task(void)
                 // check if software codecs are ready (peek, don't consume)
                 bool codec2Ready = (m_uiCodecOut2 != CODEC_CODEC2) || m_VocodecChannel->HasCodec2Data();
                 bool imbeReady   = (m_uiCodecOut3 != CODEC_IMBE)   || m_VocodecChannel->HasImbeData();
-                bool acelpReady  = (m_uiCodecOut3 != CODEC_ACELP)  || m_VocodecChannel->HasAcelpData();
+                bool acelpReady  = !WantsAcelp() || m_VocodecChannel->HasAcelpData();
 
                 if ( codec2Ready && imbeReady && acelpReady )
                 {
@@ -1146,6 +1148,7 @@ void CStream::EncodeDvFramePacket(CBuffer *Buffer, uint8 Pid, uint8 *Ambe, uint8
 
     // Combined response format:
     // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1) + imbe(11) = 32 bytes
+    // + codec4(1) + valid(1) + acelp(35) = 69 bytes when TETRA is the fourth output
     // First output codec (AMBE+ or AMBE2+)
     Buffer->Append((uint8)GetCodecOut1());
     Buffer->Append((uint8)Pid);
@@ -1172,6 +1175,21 @@ void CStream::EncodeDvFramePacket(CBuffer *Buffer, uint8 Pid, uint8 *Ambe, uint8
     else
     {
         Buffer->Append(Imbe, IMBE_FRAME_SIZE);
+    }
+
+    // Fourth output codec, only when asked for: TETRA ACELP beside P25 in the
+    // third slot, so P25 keeps its audio while a TETRA radio is connected
+    // (69-byte layout, again recognised by xlxd by its size)
+    if ( GetCodecOut4() == CODEC_ACELP )
+    {
+        uint8 acelp[ACELP_OUT_BYTES];
+        ::memset(acelp, 0, sizeof(acelp));
+        if ( m_VocodecChannel != NULL )
+        {
+            m_VocodecChannel->GetAcelpData(acelp);
+        }
+        Buffer->Append((uint8)CODEC_ACELP);
+        Buffer->Append(acelp, ACELP_OUT_BYTES);
     }
 }
 

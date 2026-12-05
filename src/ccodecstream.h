@@ -215,6 +215,9 @@ class CDvFramePacket;  // pointer-only use for m_pLastVoiceInJitter
 #define TRANSCODER_PACKET_SIZE_IMBEIN       30      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + ambe2(9) + codec3(1) + codec2_data(8)
 #define TRANSCODER_PACKET_SIZE_3CODEC       32      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1) + imbe(11)
 #define TRANSCODER_PACKET_SIZE_3CODEC_ACELP 57   // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1) + valid(1) + acelp(35)
+#define TRANSCODER_PACKET_SIZE_4CODEC_ACELP 69   // 3CODEC (32) + codec4(1) + valid(1) + acelp(35)
+#define TRANSCODER_PACKET_CODEC4_OFFSET     32
+#define TRANSCODER_PACKET_AMBE4_OFFSET      33
 #define TRANSCODER_PACKET_SIZE_C2IN_3CODEC  33      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + ambe2(9) + codec3(1) + imbe(11)
 
 
@@ -227,7 +230,7 @@ class CCodecStream : public CPacketQueue
 {
 public:
     // constructor
-    CCodecStream(CPacketStream *, uint16, uint8, uint8, uint8, uint8);
+    CCodecStream(CPacketStream *, uint16, uint8, uint8, uint8, uint8, uint8 = CODEC_NONE);
 
     // destructor
     virtual ~CCodecStream();
@@ -279,7 +282,7 @@ public:
 
 protected:
     // packet decoding helpers
-    bool IsValidAmbePacket(const CBuffer &, uint8 *, uint8 *, uint8 *);
+    bool IsValidAmbePacket(const CBuffer &, uint8 *, uint8 *, uint8 *, uint8 *);
 
     // packet encoding helpers
     void EncodeAmbePacket(CBuffer *, const uint8 *);
@@ -294,6 +297,7 @@ protected:
     uint8           m_uiCodecOut1;
     uint8           m_uiCodecOut2;
     uint8           m_uiCodecOut3;
+    uint8           m_uiCodecOut4;      // TETRA (ACELP) beside P25, else CODEC_NONE
     uint32           m_uiAcelpOutCntr;   // ACELP: per-stream output frame counter
 
     // socket

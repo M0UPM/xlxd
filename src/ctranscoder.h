@@ -86,7 +86,7 @@ protected:
 
     // packet encoding helpers
     void EncodeKeepAlivePacket(CBuffer *);
-    void EncodeOpenstreamPacket(CBuffer *, uint8, uint8, uint8, uint8);
+    void EncodeOpenstreamPacket(CBuffer *, uint8, uint8, uint8, uint8, uint8 = CODEC_NONE);
     void EncodeClosestreamPacket(CBuffer *, uint16);
     
 protected:

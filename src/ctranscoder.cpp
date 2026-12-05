@@ -226,19 +226,22 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
         {
             // determine output codecs based on input
             uint8 uiCodecOut1, uiCodecOut2, uiCodecOut3;
+            uint8 uiCodecOut4 = CODEC_NONE;
             switch ( uiCodecIn )
             {
-                // The transcoder has 3 output slots. For D-Star/DMR sources the 3rd is
-                // TETRA (ACELP) while any TETRA subscriber is connected, else P25.
-                case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + TETRA or P25
+                // For D-Star/DMR sources TETRA (ACELP) is asked for as a fourth
+                // output while any TETRA subscriber is connected, beside P25.
+                case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + P25 (+ TETRA)
                     uiCodecOut1 = CODEC_AMBE2PLUS;
                     uiCodecOut2 = CODEC_CODEC2;
-                    uiCodecOut3 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_IMBE;
+                    uiCodecOut3 = CODEC_IMBE;
+                    uiCodecOut4 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_NONE;
                     break;
-                case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + TETRA or P25
+                case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + P25 (+ TETRA)
                     uiCodecOut1 = CODEC_AMBEPLUS;
                     uiCodecOut2 = CODEC_CODEC2;
-                    uiCodecOut3 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_IMBE;
+                    uiCodecOut3 = CODEC_IMBE;
+                    uiCodecOut4 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_NONE;
                     break;
                 case CODEC_CODEC2:      // M17 -> D-Star + DMR + P25
                     uiCodecOut1 = CODEC_AMBEPLUS;
@@ -267,7 +270,7 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
             // send openstream request
             m_bStreamOpened = false;
             m_bWaitingForStream = true;
-            EncodeOpenstreamPacket(&Buffer, uiCodecIn, uiCodecOut1, uiCodecOut2, uiCodecOut3);
+            EncodeOpenstreamPacket(&Buffer, uiCodecIn, uiCodecOut1, uiCodecOut2, uiCodecOut3, uiCodecOut4);
             m_SemaphoreOpenStream.PreWaitFor();
             m_Socket.Send(Buffer, ip, m_uiPort);
 
@@ -291,7 +294,7 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
             {
                 std::cout << "ambed stream open on port " << m_PortOpenStream << std::endl;
 
-                stream = new CCodecStream(PacketStream, m_StreamidOpenStream, uiCodecIn, uiCodecOut1, uiCodecOut2, uiCodecOut3);
+                stream = new CCodecStream(PacketStream, m_StreamidOpenStream, uiCodecIn, uiCodecOut1, uiCodecOut2, uiCodecOut3, uiCodecOut4);
 
                 if ( stream->Init(m_PortOpenStream, ip) )
                 {
@@ -591,7 +594,7 @@ void CTranscoder::EncodeKeepAlivePacket(CBuffer *Buffer)
     Buffer->Append((uint8 *)(const char *)g_Reflector.GetCallsign(), CALLSIGN_LEN);
 }
 
-void CTranscoder::EncodeOpenstreamPacket(CBuffer *Buffer, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3)
+void CTranscoder::EncodeOpenstreamPacket(CBuffer *Buffer, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3, uint8 uiCodecOut4)
 {
     uint8 tag[] = { 'A','M','B','E','D','O','S' };
 
@@ -601,6 +604,12 @@ void CTranscoder::EncodeOpenstreamPacket(CBuffer *Buffer, uint8 uiCodecIn, uint8
     Buffer->Append((uint8)uiCodecOut1);
     Buffer->Append((uint8)uiCodecOut2);
     Buffer->Append((uint8)uiCodecOut3);
+    // the fourth output (TETRA) is only sent when wanted, so the open request
+    // stays the 19-byte form AMBEd versions without TETRA understand
+    if ( uiCodecOut4 != CODEC_NONE )
+    {
+        Buffer->Append((uint8)uiCodecOut4);
+    }
 }
 
 void CTranscoder::EncodeClosestreamPacket(CBuffer *Buffer, uint16 uiStreamId)
