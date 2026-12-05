@@ -27,6 +27,8 @@
 #include "creflector.h"
 #include "cbrewpeerclient.h"
 
+std::atomic<int> CBrewProtocol::s_iNbSubscribers(0);
+
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
 
@@ -278,7 +280,7 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
     talker.SetDmrid(source, true);
     if ( !talker.IsValid() )
     {
-        talker = CCallsign("M0UPM");     // TETRA gateway fallback callsign
+        talker = m_ReflectorCallsign;    // not in DMRIds.dat: reflector callsign as gateway identity
         talker.SetDmrid(source, false);  // keep the ISSI as the DMR source id
     }
 
@@ -379,8 +381,8 @@ void CBrewProtocol::OnTrafficFrameIn(const CBuffer &buf, const CIp &ip)
     if ( stream == NULL ) return;
 
     // The Brew wire carries 2 x 137-bit ETSI ACELP frames packed MSB-first into
-    // 35 bytes (274 bits + 6 pad). We carry those 35 bytes verbatim; the ambed
-    // ACELP decoder does the ETSI serial unpack (Bits2prm_Tetra) per frame.
+    // 35 bytes (274 bits + 6 pad). We carry those 35 bytes verbatim; ambed splits
+    // them into the two 137-bit frames and decodes each (outerplane/tetra-codec).
     uint8 packed[ACELP_SIZE];               // 35 bytes
     ::memset(packed, 0, sizeof(packed));
     size_t copyn = nbytes < (size_t)ACELP_SIZE ? nbytes : (size_t)ACELP_SIZE;
@@ -395,15 +397,17 @@ void CBrewProtocol::OnTrafficFrameIn(const CBuffer &buf, const CIp &ip)
 
 // Build + send a CALL_CONTROL GROUP_TX (0xf1/2) to a Brew subscriber.
 // Layout: [class,type] UUID(16) source(u32) dest(u32=GSSI) prio(u8) access(u8) service(u16)
-void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi)
+void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi, uint32 source)
 {
+    // TETRA ISSIs are 24-bit; an id that doesn't fit is sent as 0 (unknown)
+    if ( source > 0xFFFFFF ) source = 0;
     uint8 msg[2 + BREW_UUID_LEN + 12];
     memset(msg, 0, sizeof(msg));
     msg[0] = BREW_CLASS_CALL_CONTROL;
     msg[1] = BREW_CALL_GROUP_TX;
     // UUID left zero for the PoC (per-call UUID tracking is a later refinement)
     size_t p = 2 + BREW_UUID_LEN;
-    WriteU32LE(msg + p, 0);          // source ISSI (reflector-origin: 0/CQ)
+    WriteU32LE(msg + p, source);     // source: talker's ISSI / DMR id (0 = unknown)
     WriteU32LE(msg + p + 4, gssi);   // destination GSSI
     msg[p + 8]  = 0;                 // priority
     msg[p + 9]  = 0;                 // access
@@ -483,6 +487,7 @@ void CBrewProtocol::AddOrUpdateSubscriber(uint32 issi, const CIp &ip)
         ns.m_Ip = ip;
         ns.m_LastHeard.Now();
         m_Subscribers.push_back(ns);
+        s_iNbSubscribers = (int)m_Subscribers.size();
     }
     else
     {
@@ -499,6 +504,7 @@ void CBrewProtocol::RemoveSubscriber(const CIp &ip)
         if ( m_Subscribers[i].m_Ip == ip )
         {
             m_Subscribers.erase(m_Subscribers.begin() + i);
+            s_iNbSubscribers = (int)m_Subscribers.size();
             return;
         }
     }
@@ -544,10 +550,23 @@ void CBrewProtocol::HandleQueue(void)
             // feeding this module have no Brew subscriber entry, so all TETRA
             // subscribers still receive their audio normally.)
             uint32 srcIssi = 0;
+            uint32 talkerId = 0;     // talker's ISSI / DMR id, sent in GROUP_TX
+            if ( packet->IsDvHeader() )
+            {
+                talkerId = ((CDvHeaderPacket *)packet)->GetMyCallsign().GetDmrid();
+            }
             int iModIdx = g_Reflector.GetModuleIndex(module);
             if ( iModIdx >= 0 && iModIdx < NB_OF_MODULES )
             {
                 std::lock_guard<std::mutex> lk(m_StreamsCache[iModIdx].m_Mutex);
+                // A call starts with its header. If the talker isn't the TETRA
+                // subscriber OnGroupTxIn recorded, the call comes from another
+                // mode: clear the stale ISSI so no TETRA radio gets skipped as
+                // if it were the talker.
+                if ( packet->IsDvHeader() && m_StreamsCache[iModIdx].m_uiSrcId != talkerId )
+                {
+                    m_StreamsCache[iModIdx].m_uiSrcId = 0;
+                }
                 srcIssi = m_StreamsCache[iModIdx].m_uiSrcId;
             }
 
@@ -562,7 +581,7 @@ void CBrewProtocol::HandleQueue(void)
                 }
                 if ( packet->IsDvHeader() )
                 {
-                    SendGroupTx(targets[t], gssi);
+                    SendGroupTx(targets[t], gssi, talkerId);
                 }
                 else if ( packet->IsLastPacket() )
                 {
@@ -570,12 +589,15 @@ void CBrewProtocol::HandleQueue(void)
                 }
                 else if ( packet->IsDvFrame() )
                 {
-                    // ACELP bytes for a native-ACELP (or transcoded) frame.
-                    // Codec selection/transcode happens upstream; here we ship
-                    // whatever ACELP payload the frame carries.
+                    // One TETRA message (2 x 137-bit ACELP, 60 ms) per 3 x 20 ms
+                    // frames: send only frames that carry ACELP - natively from
+                    // another Brew subscriber, or transcoded by ambed on every
+                    // 3rd frame of a D-Star/DMR call.
                     CDvFramePacket *fp = (CDvFramePacket *)packet;
-                    const uint8 *acelp = fp->GetCodec2();   // generic codec buffer
-                    SendTrafficFrame(targets[t], acelp, 274 /*2 x 137-bit TETRA ACELP*/);
+                    if ( fp->HasAcelpData() )
+                    {
+                        SendTrafficFrame(targets[t], fp->GetAcelp(), 274 /*2 x 137-bit TETRA ACELP*/);
+                    }
                 }
             }
         }

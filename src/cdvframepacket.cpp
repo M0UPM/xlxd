@@ -47,7 +47,7 @@ CDvFramePacket::CDvFramePacket()
     m_bHasAcelp = false;
 };
 
-// tetra/brew constructor: 276-byte (138 x int16 LE) serial soft-bit frame
+// tetra/brew constructor: 35 bytes = 2 x 137-bit ACELP frames packed MSB-first
 CDvFramePacket::CDvFramePacket(const uint8 *acelp, uint16 sid, uint8 pid, bool /*acelpTag*/)
     : CPacket(sid, pid)
 {
@@ -276,6 +276,10 @@ void CDvFramePacket::SetAmbe(uint8 uiCodec, uint8 *Ambe)
         case CODEC_IMBE:
             ::memcpy(m_uiImbe, Ambe, sizeof(m_uiImbe));
             m_bHasImbe = true;
+            break;
+        case CODEC_ACELP:
+            ::memcpy(m_uiAcelp, Ambe, sizeof(m_uiAcelp));
+            m_bHasAcelp = true;
             break;
     }
 }

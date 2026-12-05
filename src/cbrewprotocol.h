@@ -28,6 +28,7 @@
 #include <vector>
 #include <map>
 #include <mutex>
+#include <atomic>
 #include "ctimepoint.h"
 #include "cprotocol.h"
 #include "cdvheaderpacket.h"
@@ -81,6 +82,10 @@ public:
 class CBrewProtocol : public CProtocol
 {
 public:
+    // true while any TETRA subscriber is connected: the transcoder then
+    // makes TETRA (ACELP) the 3rd output for D-Star/DMR calls instead of P25
+    static bool HasSubscribers(void)        { return s_iNbSubscribers.load() > 0; }
+
     // constructor
     CBrewProtocol();
 
@@ -128,7 +133,7 @@ protected:
     void OnTrafficFrameIn(const CBuffer &, const CIp &);// ACELP voice -> ambed
 
     // ── outgoing (reflector -> Brew) ─────────────────────────────────────────
-    void SendGroupTx(const CIp &, uint32 gssi);
+    void SendGroupTx(const CIp &, uint32 gssi, uint32 source);
     void SendTrafficFrame(const CIp &, const uint8 *acelp, uint16 lengthBits);
     void SendGroupIdle(const CIp &, uint32 gssi, uint8 cause);
 
@@ -154,6 +159,8 @@ protected:
 
     // connected subscribers (keyed by ws connection / ip)
     mutable std::mutex              m_SubscribersMutex;
+    // number of connected subscribers, readable without a protocol instance
+    static std::atomic<int>         s_iNbSubscribers;
     std::vector<CBrewSubscriber>    m_Subscribers;
 
     // server protocol version advertised

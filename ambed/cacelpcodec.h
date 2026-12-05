@@ -11,6 +11,7 @@
 #define ACELP_CODED_BYTES   18      // 137 bits packed MSB-first per frame
 #define ACELP_PACKED_BYTES  35      // 2 x 137-bit frames packed MSB-first (+6 pad)
 #define ACELP_FRAMES_IN     2       // ACELP frames per Brew traffic message
+#define ACELP_OUT_BYTES     (1 + ACELP_PACKED_BYTES)   // response slot: valid flag + 35 packed bytes
 
 struct tetra_codec;  // opaque, from octetra/tetra-codec.h
 

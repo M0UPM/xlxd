@@ -27,6 +27,7 @@
 #include <cstring>
 #include <netdb.h>
 #include "creflector.h"
+#include "cbrewprotocol.h"
 #include "ctranscoder.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -227,15 +228,17 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
             uint8 uiCodecOut1, uiCodecOut2, uiCodecOut3;
             switch ( uiCodecIn )
             {
-                case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + TETRA
+                // The transcoder has 3 output slots. For D-Star/DMR sources the 3rd is
+                // TETRA (ACELP) while any TETRA subscriber is connected, else P25.
+                case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + TETRA or P25
                     uiCodecOut1 = CODEC_AMBE2PLUS;
                     uiCodecOut2 = CODEC_CODEC2;
-                    uiCodecOut3 = CODEC_ACELP;
+                    uiCodecOut3 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_IMBE;
                     break;
-                case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + TETRA
+                case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + TETRA or P25
                     uiCodecOut1 = CODEC_AMBEPLUS;
                     uiCodecOut2 = CODEC_CODEC2;
-                    uiCodecOut3 = CODEC_ACELP;
+                    uiCodecOut3 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_IMBE;
                     break;
                 case CODEC_CODEC2:      // M17 -> D-Star + DMR + P25
                     uiCodecOut1 = CODEC_AMBEPLUS;

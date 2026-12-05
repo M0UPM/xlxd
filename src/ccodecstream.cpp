@@ -593,7 +593,7 @@ void CCodecStream::Task(void)
     CIp     Ip;
     uint8   Ambe1[AMBE_FRAME_SIZE];
     uint8   Ambe2[AMBE_FRAME_SIZE];
-    uint8   Ambe3[IMBE_SIZE];
+    uint8   Ambe3[1 + ACELP_SIZE];      // largest 3rd output: TETRA valid flag + ACELP
     uint8   DStarSync[] = { 0x55,0x2D,0x16 };
 
     // ---- Phase 1: handle ambed response (lookup + slot-fill in place) ----
@@ -695,6 +695,12 @@ void CCodecStream::Task(void)
                         case CODEC_IMBE:
                             if ( !Packet->HasImbeData() )
                                 Packet->SetAmbe(codec, data);
+                            break;
+                        case CODEC_ACELP:
+                            // TETRA output: data = valid flag + 35 packed ACELP bytes,
+                            // valid on one frame in three (one 60 ms TETRA message)
+                            if ( data[0] && !Packet->HasAcelpData() )
+                                Packet->SetAmbe(codec, data + 1);
                             break;
                     }
                 };
@@ -1213,7 +1219,8 @@ void CCodecStream::Task(void)
         // sendPid we captured above) and increments it after appending.
         // Both happen outside the lock — m_uiPid is touched only here
         // in Phase 3 (single thread).
-        const uint8 *ambeData = fp->GetAmbe(m_uiCodecIn);        if ( ambeData != NULL )
+        const uint8 *ambeData = fp->GetAmbe(m_uiCodecIn);
+        if ( ambeData != NULL )
         {
             EncodeAmbePacket(&Buffer, ambeData);
             m_Socket.Send(Buffer, m_Ip, m_uiPort);
@@ -1274,6 +1281,26 @@ bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 
             ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
             // third output is 11 bytes (IMBE)
             ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), IMBE_SIZE);
+            valid = true;
+        }
+    }
+    // TETRA 3-codec response (D-Star/DMR input, ACELP as 3rd output):
+    // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1)
+    // + valid(1) + acelp(35) = 57 bytes. valid is set on one frame in three:
+    // a 60 ms TETRA message per 3 x 20 ms frames.
+    else if ( Buffer.size() == TRANSCODER_PACKET_SIZE_3CODEC_ACELP )
+    {
+        uint8 codec1 = Buffer.data()[TRANSCODER_PACKET_CODEC_OFFSET];
+        uint8 codec2 = Buffer.data()[TRANSCODER_PACKET_CODEC2_OFFSET];
+        uint8 codec3 = Buffer.data()[TRANSCODER_PACKET_CODEC3_OFFSET];
+
+        // verify codecs match what we requested
+        if ( codec1 == m_uiCodecOut1 && codec2 == m_uiCodecOut2 && codec3 == m_uiCodecOut3 )
+        {
+            ::memcpy(Ambe1, &(Buffer.data()[TRANSCODER_PACKET_AMBE1_OFFSET]), AMBE_FRAME_SIZE);
+            ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
+            // third output: valid flag + 35 bytes of packed ACELP
+            ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), 1 + ACELP_SIZE);
             valid = true;
         }
     }

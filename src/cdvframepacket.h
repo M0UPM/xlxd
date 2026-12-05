@@ -70,7 +70,7 @@ public:
     CDvFramePacket(const uint8 *codec2, uint16 sid, uint8 pid);
     // P25 constructor
     CDvFramePacket(uint16 sid, const uint8 *imbe);
-    // TETRA/Brew: 276-byte (138 x int16) serial soft-bit frame
+    // TETRA/Brew: 35 bytes = 2 x 137-bit ACELP frames packed MSB-first
     CDvFramePacket(const uint8 *acelp, uint16 sid, uint8 pid, bool acelpTag);
     CDvFramePacket(const CDvFramePacket &);
     
@@ -112,6 +112,7 @@ public:
     bool HasAmbePlusData(void) const        { return m_bHasAmbePlus; }
     bool HasCodec2Data(void) const          { return m_bHasCodec2; }
     bool HasImbeData(void) const            { return m_bHasImbe; }
+    bool HasAcelpData(void) const           { return m_bHasAcelp; }
 
     // set
     void SetDvData(uint8 *);
@@ -160,8 +161,8 @@ protected:
     uint8       m_uiImbe[IMBE_SIZE];
     bool        m_bHasImbe;
     // data (tetra/brew) - 35 bytes: 2 x 137-bit ACELP frames packed MSB-first (as received from Brew)
-    uint8       m_uiAcelp[ACELP_SIZE];
-    bool        m_bHasAcelp;
+    uint8       m_uiAcelp[ACELP_SIZE] = {};   // default-initialised: the per-mode
+    bool        m_bHasAcelp = false;          // constructors don't touch the ACELP slot
 };
 
 

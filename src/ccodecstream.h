@@ -214,6 +214,7 @@ class CDvFramePacket;  // pointer-only use for m_pLastVoiceInJitter
 #define TRANSCODER_PACKET_SIZE_C2IN         21      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + ambe2(9)
 #define TRANSCODER_PACKET_SIZE_IMBEIN       30      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + ambe2(9) + codec3(1) + codec2_data(8)
 #define TRANSCODER_PACKET_SIZE_3CODEC       32      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1) + imbe(11)
+#define TRANSCODER_PACKET_SIZE_3CODEC_ACELP 57   // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1) + valid(1) + acelp(35)
 #define TRANSCODER_PACKET_SIZE_C2IN_3CODEC  33      // codec1(1) + pid(1) + ambe1(9) + codec2(1) + ambe2(9) + codec3(1) + imbe(11)
 
 
