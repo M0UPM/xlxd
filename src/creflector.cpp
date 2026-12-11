@@ -447,6 +447,43 @@ bool CReflector::CloseStream(CPacketStream *stream)
                   << "ms cap, some packets may be lost" << std::endl;
     }
 
+    // End of call for every mode. A source that stops without a last frame
+    // (a timeout close, a TETRA GROUP_IDLE, a client that just goes quiet)
+    // would otherwise leave every other protocol's listeners in the call
+    // with no terminator. The pipeline has drained, so push a synthetic
+    // last frame straight onto the stream queue (no transcode needed) and
+    // let the router deliver it before the stream is closed.
+    {
+        bool bAddLast = false;
+        stream->Lock();
+        if ( stream->IsOpen() && !stream->SawLastFrame() )
+        {
+            CDvLastFramePacket *lastFrame = new CDvLastFramePacket();
+            lastFrame->SetStreamId(stream->GetStreamId());
+            lastFrame->ResetPids();
+            lastFrame->UpdatePids(stream->GetPacketCount());
+            stream->push(lastFrame);
+            stream->SetSawLastFrame();
+            bAddLast = true;
+        }
+        stream->Unlock();
+        if ( bAddLast )
+        {
+            std::cout << "Stream on module " << GetStreamModule(stream)
+                      << " ended without a last frame: sent one to all modes" << std::endl;
+            // give the router up to 200 ms to pick it up, so it can't be
+            // routed after the module's next stream has opened
+            for ( int w = 0; w < 20; w++ )
+            {
+                stream->Lock();
+                bool bGone = stream->empty();
+                stream->Unlock();
+                if ( bGone ) break;
+                CTimePoint::TaskSleepFor(DRAIN_POLL_MS);
+            }
+        }
+    }
+
     // Snapshot what we need under the stream + clients locks, then
     // release both before calling into the GateKeeper. This keeps the
     // GateKeeper LoopMutex completely outside the Clients lock scope

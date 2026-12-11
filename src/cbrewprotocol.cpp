@@ -551,6 +551,8 @@ void CBrewProtocol::HandleQueue(void)
             // feeding this module have no Brew subscriber entry, so all TETRA
             // subscribers still receive their audio normally.)
             uint32 srcIssi = 0;
+            bool   bCallWasActive = false;   // false once CheckTxIdle already ended it
+            bool   bResumeCall = false;      // voice after the watchdog ended the call
             uint32 talkerId = 0;     // talker's ISSI / DMR id, sent in GROUP_TX
             if ( packet->IsDvHeader() )
             {
@@ -571,12 +573,24 @@ void CBrewProtocol::HandleQueue(void)
                 srcIssi = m_StreamsCache[iModIdx].m_uiSrcId;
 
                 // track the outgoing call for the idle watchdog (CheckTxIdle)
+                bCallWasActive = m_StreamsCache[iModIdx].m_bTxActive;
                 if ( packet->IsLastPacket() )
                 {
                     m_StreamsCache[iModIdx].m_bTxActive = false;
                 }
                 else if ( packet->IsDvHeader() || packet->IsDvFrame() )
                 {
+                    if ( packet->IsDvHeader() )
+                    {
+                        m_StreamsCache[iModIdx].m_uiTxTalker = talkerId;
+                    }
+                    else if ( !bCallWasActive )
+                    {
+                        // the source paused for longer than the watchdog and
+                        // carried on: open the call again before its audio
+                        bResumeCall = true;
+                        talkerId = m_StreamsCache[iModIdx].m_uiTxTalker;
+                    }
                     m_StreamsCache[iModIdx].m_bTxActive = true;
                     m_StreamsCache[iModIdx].m_uiTxGssi = gssi;
                     m_StreamsCache[iModIdx].m_TxLastPacket.Now();
@@ -598,10 +612,16 @@ void CBrewProtocol::HandleQueue(void)
                 }
                 else if ( packet->IsLastPacket() )
                 {
+                    // the idle watchdog already sent GROUP_IDLE for this call
+                    if ( !bCallWasActive ) continue;
                     SendGroupIdle(targets[t], gssi, 0);
                 }
                 else if ( packet->IsDvFrame() )
                 {
+                    if ( bResumeCall )
+                    {
+                        SendGroupTx(targets[t], gssi, talkerId);
+                    }
                     // One TETRA message (2 x 137-bit ACELP, 60 ms) per 3 x 20 ms
                     // frames: send only frames that carry ACELP - natively from
                     // another Brew subscriber, or transcoded by ambed on every

@@ -58,7 +58,7 @@
 class CBrewStreamCacheItem
 {
 public:
-    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; }
+    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; m_uiTxTalker = 0; }
     ~CBrewStreamCacheItem() {}
 
     std::mutex       m_Mutex;
@@ -71,6 +71,7 @@ public:
     // the call is ended with a GROUP_IDLE (sources that stop without one)
     bool             m_bTxActive;
     uint32_t         m_uiTxGssi;
+    uint32_t         m_uiTxTalker;     // talker id from the call's header
     CTimePoint       m_TxLastPacket;
 };
 

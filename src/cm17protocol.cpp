@@ -650,6 +650,7 @@ void CM17Protocol::SendSyntheticEOT(int iModId)
         if ( stream->IsOpen() && stream->GetStreamId() == internalSid )
         {
             stream->push(lastFrame);  // push directly to stream queue (bypass codec)
+            stream->SetSawLastFrame();
         }
         else
         {
