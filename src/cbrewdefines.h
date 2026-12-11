@@ -35,6 +35,7 @@
 #define BREW_SUBPROTOCOL            "brew"
 #define BREW_HEARTBEAT_INTERVAL_S   10
 #define BREW_HEARTBEAT_TIMEOUT_S    30
+#define BREW_TX_IDLE_TIMEOUT_S      1.0              // silence before a call to Brew subscribers is ended with GROUP_IDLE
 
 // ─── Message classes (prefix byte 0) ────────────────────────────────────────
 #define BREW_CLASS_SUBSCRIBER       0xf0

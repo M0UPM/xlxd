@@ -118,6 +118,7 @@ void CBrewProtocol::TxTask(void)
 {
     // Drain the reflector queue and fan voice out to affiliated Brew subscribers.
     HandleQueue();
+    CheckTxIdle();
     HandleKeepalives();
     // Pace the Tx loop so it does not busy-spin a CPU core when idle. The base
     // CProtocol::TxThread calls this in a tight while() loop with no blocking of
@@ -568,6 +569,18 @@ void CBrewProtocol::HandleQueue(void)
                     m_StreamsCache[iModIdx].m_uiSrcId = 0;
                 }
                 srcIssi = m_StreamsCache[iModIdx].m_uiSrcId;
+
+                // track the outgoing call for the idle watchdog (CheckTxIdle)
+                if ( packet->IsLastPacket() )
+                {
+                    m_StreamsCache[iModIdx].m_bTxActive = false;
+                }
+                else if ( packet->IsDvHeader() || packet->IsDvFrame() )
+                {
+                    m_StreamsCache[iModIdx].m_bTxActive = true;
+                    m_StreamsCache[iModIdx].m_uiTxGssi = gssi;
+                    m_StreamsCache[iModIdx].m_TxLastPacket.Now();
+                }
             }
 
             for ( size_t t = 0; t < targets.size(); t++ )
@@ -604,6 +617,47 @@ void CBrewProtocol::HandleQueue(void)
         delete packet;
     }
     m_Queue.Unlock();
+}
+
+// End calls to Brew subscribers whose source stopped without a last frame.
+// That happens when a Brew talker sends GROUP_IDLE (its stream is closed
+// without a last frame), and whenever any source just goes silent. Without
+// this the TETRA radios would stay in the call.
+void CBrewProtocol::CheckTxIdle(void)
+{
+    for ( int i = 0; i < NB_OF_MODULES; i++ )
+    {
+        uint32 gssi = 0;
+        uint32 srcIssi = 0;
+        {
+            std::lock_guard<std::mutex> lk(m_StreamsCache[i].m_Mutex);
+            if ( !m_StreamsCache[i].m_bTxActive ||
+                 m_StreamsCache[i].m_TxLastPacket.DurationSinceNow() < BREW_TX_IDLE_TIMEOUT_S )
+            {
+                continue;
+            }
+            m_StreamsCache[i].m_bTxActive = false;
+            gssi = m_StreamsCache[i].m_uiTxGssi;
+            srcIssi = m_StreamsCache[i].m_uiSrcId;
+        }
+        if ( gssi == 0 ) continue;
+
+        std::vector<CIp> targets;
+        CollectAffiliated(m_Subscribers, m_SubscribersMutex, gssi, &targets);
+        for ( size_t t = 0; t < targets.size(); t++ )
+        {
+            // same anti-echo rule as HandleQueue: the talker got no GROUP_TX
+            if ( srcIssi != 0 )
+            {
+                std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+                CBrewSubscriber *ssub = FindSubscriberByIp(targets[t]);
+                if ( ssub && ssub->m_uiIssi == srcIssi ) continue;
+            }
+            SendGroupIdle(targets[t], gssi, 0);
+        }
+        std::cout << "[Brew] call on GSSI " << gssi << " ended without a terminator: sent GROUP_IDLE to "
+                  << targets.size() << " subscriber(s)" << std::endl;
+    }
 }
 
 void CBrewProtocol::HandleKeepalives(void) {} // WS heartbeat handled in the transport

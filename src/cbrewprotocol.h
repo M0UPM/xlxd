@@ -58,7 +58,7 @@
 class CBrewStreamCacheItem
 {
 public:
-    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; }
+    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; }
     ~CBrewStreamCacheItem() {}
 
     std::mutex       m_Mutex;
@@ -66,6 +66,12 @@ public:
     uint32_t         m_uiSrcId;         // ISSI of current talker
     uint32_t         m_uiDstTg;         // GSSI of current group
     unsigned int     m_uiFrameCount;
+    // outgoing call to Brew subscribers: set on header/voice, cleared on the
+    // last frame; if no packet arrives for BREW_TX_IDLE_TIMEOUT_S while set,
+    // the call is ended with a GROUP_IDLE (sources that stop without one)
+    bool             m_bTxActive;
+    uint32_t         m_uiTxGssi;
+    CTimePoint       m_TxLastPacket;
 };
 
 // A connected Brew subscriber's affiliation state (which GSSIs it wants).
@@ -100,6 +106,7 @@ public:
     bool UsesSplitThreads(void) const { return true; }
     void RxTask(void);
     void TxTask(void);
+    void CheckTxIdle(void);             // end calls whose source stopped without a terminator
 
     // ── GSSI <-> module: DMR 4000-block convention (override base A..Z=1..26)
     char   DmrDstIdToModule(uint32 gssi) const;     // 4001->A ... 4026->Z, else ' '
