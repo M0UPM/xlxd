@@ -269,6 +269,7 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
         m_StreamsCache[iModId].m_uiSrcId = source;
         m_StreamsCache[iModId].m_SrcIp = ip;
         m_StreamsCache[iModId].m_bHasSrcIp = true;
+        m_StreamsCache[iModId].m_uiSrcStreamId = (uint16)IpToStreamId(ip);
         m_StreamsCache[iModId].m_uiDstTg = gssi;
         m_StreamsCache[iModId].m_uiFrameCount = 0;
     }
@@ -570,11 +571,15 @@ void CBrewProtocol::HandleQueue(void)
             if ( iModIdx >= 0 && iModIdx < NB_OF_MODULES )
             {
                 std::lock_guard<std::mutex> lk(m_StreamsCache[iModIdx].m_Mutex);
-                // A call starts with its header. If the talker isn't the TETRA
-                // subscriber OnGroupTxIn recorded, the call comes from another
-                // mode: clear the stale ISSI so no TETRA radio gets skipped as
-                // if it were the talker.
-                if ( packet->IsDvHeader() && m_StreamsCache[iModIdx].m_uiSrcId != talkerId )
+                // A call starts with its header. If it isn't the stream
+                // OnGroupTxIn opened, the call comes from another mode: clear
+                // the stale source so no TETRA radio gets skipped as if it were
+                // the talker. (Match on the stream, not the talker's DMR id: an
+                // ISSI whose callsign maps to a different DMR id would otherwise
+                // lose its anti-echo and hear its own call back.)
+                if ( packet->IsDvHeader() &&
+                     ( !m_StreamsCache[iModIdx].m_bHasSrcIp ||
+                       packet->GetStreamId() != m_StreamsCache[iModIdx].m_uiSrcStreamId ) )
                 {
                     m_StreamsCache[iModIdx].m_uiSrcId = 0;
                     m_StreamsCache[iModIdx].m_bHasSrcIp = false;

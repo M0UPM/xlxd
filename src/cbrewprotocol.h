@@ -58,7 +58,7 @@
 class CBrewStreamCacheItem
 {
 public:
-    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; m_uiTxTalker = 0; m_bHasSrcIp = false; memset(m_TxUuid, 0, sizeof(m_TxUuid)); }
+    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; m_uiTxTalker = 0; m_bHasSrcIp = false; m_uiSrcStreamId = 0; memset(m_TxUuid, 0, sizeof(m_TxUuid)); }
     ~CBrewStreamCacheItem() {}
 
     std::mutex       m_Mutex;
@@ -66,6 +66,7 @@ public:
     uint32_t         m_uiSrcId;         // ISSI of current talker
     CIp              m_SrcIp;           // Brew connection the current call came in on
     bool             m_bHasSrcIp;
+    uint16_t         m_uiSrcStreamId;   // reflector stream id of that call
     uint32_t         m_uiDstTg;         // GSSI of current group
     unsigned int     m_uiFrameCount;
     // outgoing call to Brew subscribers: set on header/voice, cleared on the
