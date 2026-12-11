@@ -26,6 +26,7 @@
 #include "cbrewprotocol.h"
 #include "creflector.h"
 #include "cbrewpeerclient.h"
+#include <random>
 
 std::atomic<int> CBrewProtocol::s_iNbSubscribers(0);
 
@@ -266,6 +267,8 @@ void CBrewProtocol::OnGroupTxIn(const CBuffer &buf, const CIp &ip)
     {
         std::lock_guard<std::mutex> lock(m_StreamsCache[iModId].m_Mutex);
         m_StreamsCache[iModId].m_uiSrcId = source;
+        m_StreamsCache[iModId].m_SrcIp = ip;
+        m_StreamsCache[iModId].m_bHasSrcIp = true;
         m_StreamsCache[iModId].m_uiDstTg = gssi;
         m_StreamsCache[iModId].m_uiFrameCount = 0;
     }
@@ -398,7 +401,7 @@ void CBrewProtocol::OnTrafficFrameIn(const CBuffer &buf, const CIp &ip)
 
 // Build + send a CALL_CONTROL GROUP_TX (0xf1/2) to a Brew subscriber.
 // Layout: [class,type] UUID(16) source(u32) dest(u32=GSSI) prio(u8) access(u8) service(u16)
-void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi, uint32 source)
+void CBrewProtocol::SendGroupTx(const CIp &ip, const uint8 *uuid, uint32 gssi, uint32 source)
 {
     // TETRA ISSIs are 24-bit; an id that doesn't fit is sent as 0 (unknown)
     if ( source > 0xFFFFFF ) source = 0;
@@ -406,7 +409,7 @@ void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi, uint32 source)
     memset(msg, 0, sizeof(msg));
     msg[0] = BREW_CLASS_CALL_CONTROL;
     msg[1] = BREW_CALL_GROUP_TX;
-    // UUID left zero for the PoC (per-call UUID tracking is a later refinement)
+    memcpy(msg + 2, uuid, BREW_UUID_LEN);   // this call's id
     size_t p = 2 + BREW_UUID_LEN;
     WriteU32LE(msg + p, source);     // source: talker's ISSI / DMR id (0 = unknown)
     WriteU32LE(msg + p + 4, gssi);   // destination GSSI
@@ -418,7 +421,7 @@ void CBrewProtocol::SendGroupTx(const CIp &ip, uint32 gssi, uint32 source)
 
 // Build + send a TRAFFIC_CHANNEL (0xf2/0) ACELP frame to a Brew subscriber.
 // Layout: [class,type] UUID(16) length_bits(u16) data[]
-void CBrewProtocol::SendTrafficFrame(const CIp &ip, const uint8 *acelp, uint16 lengthBits)
+void CBrewProtocol::SendTrafficFrame(const CIp &ip, const uint8 *uuid, const uint8 *acelp, uint16 lengthBits)
 {
     // FlowStation expects the STE framing: a 1-byte header (0x00 = normal
     // speech) followed by the 35 ACELP bytes = 36 bytes / 288 bits. The
@@ -432,6 +435,7 @@ void CBrewProtocol::SendTrafficFrame(const CIp &ip, const uint8 *acelp, uint16 l
     std::vector<uint8> msg(2 + BREW_UUID_LEN + 2 + steBytes, 0);
     msg[0] = BREW_CLASS_FRAME;
     msg[1] = BREW_FRAME_TRAFFIC_CHANNEL;
+    memcpy(msg.data() + 2, uuid, BREW_UUID_LEN);
     size_t p = 2 + BREW_UUID_LEN;
     WriteU16LE(msg.data() + p, steBits);
     msg[p + 2] = 0x00;                               // STE header: normal speech
@@ -440,12 +444,13 @@ void CBrewProtocol::SendTrafficFrame(const CIp &ip, const uint8 *acelp, uint16 l
 }
 
 // Build + send a GROUP_IDLE (0xf1/3) to end a talkspurt.
-void CBrewProtocol::SendGroupIdle(const CIp &ip, uint32 /*gssi*/, uint8 cause)
+void CBrewProtocol::SendGroupIdle(const CIp &ip, const uint8 *uuid, uint32 /*gssi*/, uint8 cause)
 {
     uint8 msg[2 + BREW_UUID_LEN + 1];
     memset(msg, 0, sizeof(msg));
     msg[0] = BREW_CLASS_CALL_CONTROL;
     msg[1] = BREW_CALL_GROUP_IDLE;
+    memcpy(msg + 2, uuid, BREW_UUID_LEN);
     msg[2 + BREW_UUID_LEN] = cause;
     m_WsServer.SendBinary(ip, msg, sizeof(msg));
 }
@@ -551,6 +556,9 @@ void CBrewProtocol::HandleQueue(void)
             // feeding this module have no Brew subscriber entry, so all TETRA
             // subscribers still receive their audio normally.)
             uint32 srcIssi = 0;
+            bool   bHasSrcIp = false;
+            CIp    srcIp;
+            uint8  uuid[BREW_UUID_LEN] = {0};
             bool   bCallWasActive = false;   // false once CheckTxIdle already ended it
             bool   bResumeCall = false;      // voice after the watchdog ended the call
             uint32 talkerId = 0;     // talker's ISSI / DMR id, sent in GROUP_TX
@@ -569,23 +577,32 @@ void CBrewProtocol::HandleQueue(void)
                 if ( packet->IsDvHeader() && m_StreamsCache[iModIdx].m_uiSrcId != talkerId )
                 {
                     m_StreamsCache[iModIdx].m_uiSrcId = 0;
+                    m_StreamsCache[iModIdx].m_bHasSrcIp = false;
                 }
                 srcIssi = m_StreamsCache[iModIdx].m_uiSrcId;
+                bHasSrcIp = m_StreamsCache[iModIdx].m_bHasSrcIp;
+                srcIp = m_StreamsCache[iModIdx].m_SrcIp;
 
                 // track the outgoing call for the idle watchdog (CheckTxIdle)
                 bCallWasActive = m_StreamsCache[iModIdx].m_bTxActive;
                 if ( packet->IsLastPacket() )
                 {
                     m_StreamsCache[iModIdx].m_bTxActive = false;
+                    // call over: forget its source so the next call (which may
+                    // come from another mode) is sent to every subscriber
+                    m_StreamsCache[iModIdx].m_uiSrcId = 0;
+                    m_StreamsCache[iModIdx].m_bHasSrcIp = false;
                 }
                 else if ( packet->IsDvHeader() || packet->IsDvFrame() )
                 {
                     if ( packet->IsDvHeader() )
                     {
                         m_StreamsCache[iModIdx].m_uiTxTalker = talkerId;
+                        NewCallUuid(m_StreamsCache[iModIdx].m_TxUuid);
                     }
                     else if ( !bCallWasActive )
                     {
+                        NewCallUuid(m_StreamsCache[iModIdx].m_TxUuid);
                         // the source paused for longer than the watchdog and
                         // carried on: open the call again before its audio
                         bResumeCall = true;
@@ -595,32 +612,28 @@ void CBrewProtocol::HandleQueue(void)
                     m_StreamsCache[iModIdx].m_uiTxGssi = gssi;
                     m_StreamsCache[iModIdx].m_TxLastPacket.Now();
                 }
+                memcpy(uuid, m_StreamsCache[iModIdx].m_TxUuid, BREW_UUID_LEN);
             }
 
             for ( size_t t = 0; t < targets.size(); t++ )
             {
-                // skip the originating talker (anti-echo)
-                if ( srcIssi != 0 )
-                {
-                    std::lock_guard<std::mutex> lock(m_SubscribersMutex);
-                    CBrewSubscriber *ssub = FindSubscriberByIp(targets[t]);
-                    if ( ssub && ssub->m_uiIssi == srcIssi ) continue;
-                }
+                // skip the connection the call came in on (anti-echo)
+                if ( IsCallSource(targets[t], srcIssi, bHasSrcIp, srcIp) ) continue;
                 if ( packet->IsDvHeader() )
                 {
-                    SendGroupTx(targets[t], gssi, talkerId);
+                    SendGroupTx(targets[t], uuid, gssi, talkerId);
                 }
                 else if ( packet->IsLastPacket() )
                 {
                     // the idle watchdog already sent GROUP_IDLE for this call
                     if ( !bCallWasActive ) continue;
-                    SendGroupIdle(targets[t], gssi, 0);
+                    SendGroupIdle(targets[t], uuid, gssi, 0);
                 }
                 else if ( packet->IsDvFrame() )
                 {
                     if ( bResumeCall )
                     {
-                        SendGroupTx(targets[t], gssi, talkerId);
+                        SendGroupTx(targets[t], uuid, gssi, talkerId);
                     }
                     // One TETRA message (2 x 137-bit ACELP, 60 ms) per 3 x 20 ms
                     // frames: send only frames that carry ACELP - natively from
@@ -629,7 +642,7 @@ void CBrewProtocol::HandleQueue(void)
                     CDvFramePacket *fp = (CDvFramePacket *)packet;
                     if ( fp->HasAcelpData() )
                     {
-                        SendTrafficFrame(targets[t], fp->GetAcelp(), 274 /*2 x 137-bit TETRA ACELP*/);
+                        SendTrafficFrame(targets[t], uuid, fp->GetAcelp(), 274 /*2 x 137-bit TETRA ACELP*/);
                     }
                 }
             }
@@ -649,6 +662,9 @@ void CBrewProtocol::CheckTxIdle(void)
     {
         uint32 gssi = 0;
         uint32 srcIssi = 0;
+        bool   bHasSrcIp = false;
+        CIp    srcIp;
+        uint8  uuid[BREW_UUID_LEN];
         {
             std::lock_guard<std::mutex> lk(m_StreamsCache[i].m_Mutex);
             if ( !m_StreamsCache[i].m_bTxActive ||
@@ -659,6 +675,9 @@ void CBrewProtocol::CheckTxIdle(void)
             m_StreamsCache[i].m_bTxActive = false;
             gssi = m_StreamsCache[i].m_uiTxGssi;
             srcIssi = m_StreamsCache[i].m_uiSrcId;
+            bHasSrcIp = m_StreamsCache[i].m_bHasSrcIp;
+            srcIp = m_StreamsCache[i].m_SrcIp;
+            memcpy(uuid, m_StreamsCache[i].m_TxUuid, BREW_UUID_LEN);
         }
         if ( gssi == 0 ) continue;
 
@@ -667,17 +686,39 @@ void CBrewProtocol::CheckTxIdle(void)
         for ( size_t t = 0; t < targets.size(); t++ )
         {
             // same anti-echo rule as HandleQueue: the talker got no GROUP_TX
-            if ( srcIssi != 0 )
-            {
-                std::lock_guard<std::mutex> lock(m_SubscribersMutex);
-                CBrewSubscriber *ssub = FindSubscriberByIp(targets[t]);
-                if ( ssub && ssub->m_uiIssi == srcIssi ) continue;
-            }
-            SendGroupIdle(targets[t], gssi, 0);
+            if ( IsCallSource(targets[t], srcIssi, bHasSrcIp, srcIp) ) continue;
+            SendGroupIdle(targets[t], uuid, gssi, 0);
         }
         std::cout << "[Brew] call on GSSI " << gssi << " ended without a terminator: sent GROUP_IDLE to "
                   << targets.size() << " subscriber(s)" << std::endl;
     }
+}
+
+// True if this subscriber is where the current call came from: the same
+// Brew connection (a bridge talks with other people's ids, so its ISSI
+// never matches the talker), or a subscriber whose ISSI is the talker's.
+bool CBrewProtocol::IsCallSource(const CIp &target, uint32 srcIssi, bool hasSrcIp, const CIp &srcIp)
+{
+    if ( hasSrcIp && target == srcIp ) return true;
+    if ( srcIssi == 0 ) return false;
+    std::lock_guard<std::mutex> lock(m_SubscribersMutex);
+    CBrewSubscriber *ssub = FindSubscriberByIp(target);
+    return ( ssub && ssub->m_uiIssi == srcIssi );
+}
+
+// A fresh random (version 4) UUID for each call we send to Brew subscribers.
+void CBrewProtocol::NewCallUuid(uint8 *uuid)
+{
+    static std::mt19937 rng(std::random_device{}());
+    static std::mutex mx;
+    std::lock_guard<std::mutex> lock(mx);
+    for ( int i = 0; i < BREW_UUID_LEN; i += 4 )
+    {
+        uint32 r = rng();
+        for ( int j = 0; j < 4 && i + j < BREW_UUID_LEN; j++ ) uuid[i + j] = (uint8)(r >> (8 * j));
+    }
+    uuid[6] = (uuid[6] & 0x0F) | 0x40;   // version 4
+    uuid[8] = (uuid[8] & 0x3F) | 0x80;   // RFC 4122 variant
 }
 
 void CBrewProtocol::HandleKeepalives(void) {} // WS heartbeat handled in the transport

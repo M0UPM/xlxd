@@ -58,12 +58,14 @@
 class CBrewStreamCacheItem
 {
 public:
-    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; m_uiTxTalker = 0; }
+    CBrewStreamCacheItem()  { m_uiSrcId = 0; m_uiDstTg = 0; m_uiFrameCount = 0; m_bTxActive = false; m_uiTxGssi = 0; m_uiTxTalker = 0; m_bHasSrcIp = false; memset(m_TxUuid, 0, sizeof(m_TxUuid)); }
     ~CBrewStreamCacheItem() {}
 
     std::mutex       m_Mutex;
     CDvHeaderPacket  m_dvHeader;
     uint32_t         m_uiSrcId;         // ISSI of current talker
+    CIp              m_SrcIp;           // Brew connection the current call came in on
+    bool             m_bHasSrcIp;
     uint32_t         m_uiDstTg;         // GSSI of current group
     unsigned int     m_uiFrameCount;
     // outgoing call to Brew subscribers: set on header/voice, cleared on the
@@ -72,6 +74,7 @@ public:
     bool             m_bTxActive;
     uint32_t         m_uiTxGssi;
     uint32_t         m_uiTxTalker;     // talker id from the call's header
+    uint8_t          m_TxUuid[16];     // call id sent with GROUP_TX, traffic and GROUP_IDLE
     CTimePoint       m_TxLastPacket;
 };
 
@@ -141,9 +144,11 @@ protected:
     void OnTrafficFrameIn(const CBuffer &, const CIp &);// ACELP voice -> ambed
 
     // ── outgoing (reflector -> Brew) ─────────────────────────────────────────
-    void SendGroupTx(const CIp &, uint32 gssi, uint32 source);
-    void SendTrafficFrame(const CIp &, const uint8 *acelp, uint16 lengthBits);
-    void SendGroupIdle(const CIp &, uint32 gssi, uint8 cause);
+    void SendGroupTx(const CIp &, const uint8 *uuid, uint32 gssi, uint32 source);
+    void SendTrafficFrame(const CIp &, const uint8 *uuid, const uint8 *acelp, uint16 lengthBits);
+    void SendGroupIdle(const CIp &, const uint8 *uuid, uint32 gssi, uint8 cause);
+    bool IsCallSource(const CIp &target, uint32 srcIssi, bool hasSrcIp, const CIp &srcIp);
+    static void NewCallUuid(uint8 *uuid);
 
     // ── subscriber/affiliation table ─────────────────────────────────────────
     CBrewSubscriber *FindSubscriberByIp(const CIp &);
