@@ -36,6 +36,7 @@
 CController::CController()
 {
     m_bStopThread = false;
+    m_bClientsFull = false;
     m_pThread = NULL;
     m_Ip = CIp("127.0.0.1");
     m_uiLastStreamId = 0;
@@ -230,6 +231,33 @@ void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
     auto it = m_Clients.find(key);
     if ( it == m_Clients.end() )
     {
+        // keep the list bounded: anyone can send a keepalive, so a flood of made-up
+        // callsigns / addresses must not grow memory or the journal without limit
+        if ( m_Clients.size() >= CLIENT_MAX )
+        {
+            // forget the server that has been lost the longest
+            auto old = m_Clients.end();
+            for ( auto c = m_Clients.begin(); c != m_Clients.end(); ++c )
+            {
+                if ( !c->second.Connected &&
+                     ((old == m_Clients.end()) || (c->second.LastSeen.DurationSinceNow() > old->second.LastSeen.DurationSinceNow())) )
+                {
+                    old = c;
+                }
+            }
+            if ( old == m_Clients.end() )
+            {
+                // all connected: ignore newcomers, and say so once until there is room again
+                if ( !m_bClientsFull )
+                {
+                    std::cout << "Server list full (" << CLIENT_MAX << " connected), ignoring " << key << std::endl;
+                    m_bClientsFull = true;
+                }
+                return;
+            }
+            m_Clients.erase(old);
+        }
+        m_bClientsFull = false;
         std::cout << "Server " << key << " connected" << std::endl;
         it = m_Clients.insert(std::make_pair(key, CClient())).first;
     }

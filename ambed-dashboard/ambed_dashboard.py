@@ -16,6 +16,9 @@ Endpoints:  /            dashboard
 """
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -28,8 +31,9 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 UNIT = "ambed.service"
+MAX_SERVERS = 64          # servers remembered (ambed itself keeps 32)
 
 # codec ids from ambed main.h (brew-tetra): CODEC_NONE 0 ... CODEC_ACELP 5
 CODECS = {1: "D-Star", 2: "DMR", 3: "M17", 4: "P25", 5: "TETRA"}
@@ -78,6 +82,7 @@ R = {k: re.compile(v) for k, v in {
     # streams
     "s_req": r"^Stream Open from (\S+)\s+at (\S+) CodecIn=(\d+)((?:\s+Out\d+=\d+)*)",
     "srv": r"^Server (\S+) at (\S+) (connected|reconnected|lost)",
+    "srv_full": r"^Server list full \((\d+) connected\), ignoring (\S+) at (\S+)",
     "outs": r"Out(\d+)=(\d+)",
     "fifo_reset": r"^Res+et+ing (.+?):(\S+) device fifo level due to timeout",
     "unresp": r"^Device (.+?):(\S+) is unresponsive, trying to re-open",
@@ -213,6 +218,10 @@ class State:
         key = "%s at %s" % (cs, ip)
         sv = self.servers.get(key)
         if sv is None:
+            # bounded, like ambed's own list: forget the server that went quiet longest ago
+            if len(self.servers) >= MAX_SERVERS:
+                quiet = [k for k, v in self.servers.items() if v["state"] != "connected"] or list(self.servers)
+                del self.servers[min(quiet, key=lambda k: self.servers[k]["since"] or 0)]
             sv = self.servers[key] = {"name": cs, "ip": ip, "state": "unknown", "since": None,
                                       "first": None, "connects": 0, "losses": 0,
                                       "last_stream": None, "streams": 0}
@@ -354,6 +363,12 @@ class State:
             r["pid"] = pid
 
         # ---- streams first (hot path)
+        m = R["srv_full"].match(msg)
+        if m:
+            self.ev(ts, "warn", "ambed's server list is full (%s connected); it ignored %s at %s. "
+                    "Lots of unknown servers usually means someone is sending fake keepalives: "
+                    "allow UDP 10100+ only from your xlxd server" % m.groups())
+            return
         m = R["srv"].match(msg)
         if m:
             cs, ip, what = m.groups()
@@ -1019,7 +1034,7 @@ class Live:
             info["main_pid"] = kv.get("MainPID")
             info["nrestarts"] = int(kv.get("NRestarts") or 0)
             mono = int(kv.get("ExecMainStartTimestampMonotonic") or kv.get("ActiveEnterTimestampMonotonic") or 0)
-            with open("/proc/uptime") as f:
+            with open("/proc/uptime", encoding="utf-8", errors="replace") as f:
                 up = float(f.read().split()[0])
             if mono and info["active_state"] == "active":
                 info["uptime"] = max(0, up - mono / 1e6)   # immune to clock jumps
@@ -1048,7 +1063,7 @@ THROTTLE_BITS = {
 
 def read_model():
     try:
-        with open("/proc/device-tree/model") as f:
+        with open("/proc/device-tree/model", encoding="utf-8", errors="replace") as f:
             return f.read().strip("\x00\n ")
     except OSError:
         return None
@@ -1057,7 +1072,7 @@ def read_model():
 def read_temp():
     """SoC temperature in °C from sysfs (no special permissions needed)."""
     try:
-        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+        with open("/sys/class/thermal/thermal_zone0/temp", encoding="utf-8", errors="replace") as f:
             return round(int(f.read().strip()) / 1000.0, 1)
     except (OSError, ValueError):
         return None
@@ -1069,7 +1084,7 @@ def read_throttled():
     for path in ("/sys/devices/platform/soc/soc:firmware/get_throttled",
                  "/sys/devices/platform/axi/axi:firmware/get_throttled"):
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 raw = int(f.read().strip(), 16)
             break
         except (OSError, ValueError):
@@ -1097,7 +1112,7 @@ def usb_ftdi():
         for d in os.listdir(base):
             p = os.path.join(base, d)
             try:
-                with open(os.path.join(p, "idVendor")) as f:
+                with open(os.path.join(p, "idVendor"), encoding="utf-8", errors="replace") as f:
                     if f.read().strip() != "0403":
                         continue
             except OSError:
@@ -1105,7 +1120,7 @@ def usb_ftdi():
 
             def rd(n):
                 try:
-                    with open(os.path.join(p, n)) as f:
+                    with open(os.path.join(p, n), encoding="utf-8", errors="replace") as f:
                         return f.read().strip()
                 except OSError:
                     return None
@@ -1159,7 +1174,7 @@ def follow_journal(state, unit, backlog):
     cmd = ["journalctl", "-u", unit, "-o", "json", "--no-pager", "-n", str(backlog), "-f"]
     while True:
         try:
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  text=True, encoding="utf-8", errors="replace", bufsize=1)
             state.ingest_error = None
             for line in p.stdout:
@@ -1187,32 +1202,123 @@ def follow_journal(state, unit, backlog):
 
 
 # ------------------------------------------------------------------ web
-def make_handler(state, live):
+FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+FONTS = ("jetbrains-mono-latin-400-normal.woff2", "jetbrains-mono-latin-500-normal.woff2",
+         "jetbrains-mono-latin-700-normal.woff2")
+
+
+def allowed_hosts(extra):
+    """Host names the dashboard answers to. IP addresses always work; names must be
+    listed, which stops DNS-rebinding pages from reading /api/state through a browser."""
+    names = {"localhost", "localhost.localdomain"}
+    try:
+        hn = socket.gethostname().lower()
+        names |= {hn, hn + ".local", socket.getfqdn().lower()}
+    except OSError:
+        pass
+    for h in (extra or "").replace(",", " ").split():
+        names.add(h.strip().lower())
+    return names
+
+
+def host_ok(host, names):
+    if "*" in names:
+        return True
+    if not host:
+        return False
+    h = host.strip().lower()
+    if h.startswith("["):                       # [ipv6]:port
+        return "]" in h
+    if h.count(":") == 1:                       # name:port / ipv4:port
+        h = h.split(":", 1)[0]
+    elif h.count(":") > 1:                      # bare ipv6
+        return True
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", h):
+        return True
+    return h in names
+
+
+def make_handler(state, live, hosts=None, auth=None):
+    """auth: None, or (user, sha256-hex of the password) for HTTP basic auth."""
     page = PAGE.encode("utf-8")
+    script = re.search(r"<script>(.*?)</script>", PAGE, re.S).group(1)
+    sha = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
+    csp = ("default-src 'none'; script-src 'sha256-%s'; style-src 'self' 'unsafe-inline'; "
+           "font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+           "form-action 'none'; frame-ancestors 'none'" % sha)
+    names = hosts if hosts is not None else allowed_hosts("")
+    fonts = {}
+    for f in FONTS:
+        try:
+            with open(os.path.join(FONT_DIR, f), "rb") as fh:
+                fonts["/fonts/" + f] = fh.read()
+        except OSError:
+            pass
 
     class H(BaseHTTPRequestHandler):
-        server_version = "ambed-dashboard/" + VERSION
+        server_version = "ambed-dashboard"
+        sys_version = ""
+        timeout = 20                 # drop idle / slow clients instead of holding a thread
+        protocol_version = "HTTP/1.0"
 
         def log_message(self, *a):
             pass
 
-        def send(self, code, body, ctype):
+        def send(self, code, body, ctype, extra=None, head=False):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "no-store" if not ctype.startswith("font/") else "max-age=86400")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            if ctype.startswith("text/html"):
+                self.send_header("Content-Security-Policy", csp)
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            if not head:
+                self.wfile.write(body)
 
-        def do_GET(self):
-            path = self.path.split("?")[0]
+        def authorised(self):
+            if not auth:
+                return True
+            h = self.headers.get("Authorization", "")
+            if not h.startswith("Basic "):
+                return False
+            try:
+                user, _, pw = base64.b64decode(h[6:], validate=True).decode("utf-8").partition(":")
+            except (ValueError, UnicodeDecodeError):
+                return False
+            got = hashlib.sha256(pw.encode("utf-8")).hexdigest()
+            return hmac.compare_digest(user.encode("utf-8"), auth[0].encode("utf-8")) & \
+                hmac.compare_digest(got.encode(), auth[1].encode())
+
+        def route(self, head=False):
+            if not host_ok(self.headers.get("Host"), names):
+                return self.send(421, b"unknown host name (add it to AMBED_DASH_HOSTS)\n",
+                                 "text/plain; charset=utf-8", head=head)
+            if not self.authorised():
+                return self.send(401, b"login required\n", "text/plain; charset=utf-8",
+                                 {"WWW-Authenticate": 'Basic realm="ambed-dashboard", charset="UTF-8"'}, head)
+            path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
-                self.send(200, page, "text/html; charset=utf-8")
+                self.send(200, page, "text/html; charset=utf-8", head=head)
             elif path == "/api/state":
                 body = json.dumps(state.snapshot(live.get() if live else None)).encode()
-                self.send(200, body, "application/json")
+                self.send(200, body, "application/json", head=head)
+            elif path in fonts:
+                self.send(200, fonts[path], "font/woff2", head=head)
             else:
-                self.send(404, b"not found", "text/plain")
+                self.send(404, b"not found\n", "text/plain; charset=utf-8", head=head)
+
+        def do_GET(self):
+            self.route()
+
+        def do_HEAD(self):
+            self.route(head=True)
     return H
 
 
@@ -1225,6 +1331,8 @@ def main():
                     help="journal lines to read at start-up (default 20000)")
     ap.add_argument("--file", help="replay a saved log file instead of following the journal")
     a = ap.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9@_.:-]+", a.unit) or a.unit.startswith("-"):
+        sys.exit("bad unit name: %r" % a.unit)
 
     if a.file:
         state = State("file")
@@ -1236,9 +1344,20 @@ def main():
         live.start_sampler()
         threading.Thread(target=follow_journal, args=(state, a.unit, a.backlog), daemon=True).start()
 
-    srv = ThreadingHTTPServer((a.listen, a.port), make_handler(state, live))
-    print("ambed-dashboard %s on http://%s:%d/  (%s)" %
-          (VERSION, a.listen, a.port, a.file or "journal: " + a.unit), flush=True)
+    auth = None
+    user = os.environ.get("AMBED_DASH_USER", "").strip()
+    pwh = os.environ.get("AMBED_DASH_PASSWORD_SHA256", "").strip().lower()
+    if user or pwh:
+        if not (user and re.fullmatch(r"[0-9a-f]{64}", pwh)):
+            sys.exit("AMBED_DASH_USER and AMBED_DASH_PASSWORD_SHA256 (64 hex digits) must both be set")
+        auth = (user, pwh)
+    hosts = allowed_hosts(os.environ.get("AMBED_DASH_HOSTS", ""))
+
+    ThreadingHTTPServer.daemon_threads = True
+    srv = ThreadingHTTPServer((a.listen, a.port), make_handler(state, live, hosts, auth))
+    print("ambed-dashboard %s on http://%s:%d/  (%s)%s" %
+          (VERSION, a.listen, a.port, a.file or "journal: " + a.unit,
+           "  login required" if auth else ""), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -1250,9 +1369,10 @@ PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AMBEd · ambed.service</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
+@font-face{font-family:'JetBrains Mono';font-weight:400;font-display:swap;src:url(fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'JetBrains Mono';font-weight:500;font-display:swap;src:url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2')}
+@font-face{font-family:'JetBrains Mono';font-weight:700;font-display:swap;src:url(fonts/jetbrains-mono-latin-700-normal.woff2) format('woff2')}
 /* ambed-dashboard — text-console style: green phosphor on black, monospace, line-drawn panels */
 :root{color-scheme:dark;
 --g:#39ff6a;--gd:#1d9a43;--gb:#b6ffca;--am:#ffb000;--or:#ff8a3d;--rd:#ff5f56;--cy:#5ff2ff;--mg:#d77cff;
@@ -1451,7 +1571,7 @@ svg text{fill:var(--muted);font-family:var(--mono);font-size:11px}
 <div class="tip" id="tip"></div>
 <script>
 const $=id=>document.getElementById(id);
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let S=null, fetchedAt=0;
 
 function now(){return S? (S.mode==='journal'? Date.now()/1000 : S.now) : Date.now()/1000}

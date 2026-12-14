@@ -74,6 +74,9 @@ public:
 
 protected:
     // packet decoding helpers
+    // only the xlxd server that opened this stream may send audio to it (same address;
+    // the source port may differ from the control port)
+    bool IsFromClient(CIp &Ip)          { return Ip.GetSockAddr()->sin_addr.s_addr == m_Ip.GetSockAddr()->sin_addr.s_addr; }
     bool IsValidDvFramePacket(const CBuffer &, uint8 *, uint8 *);
     bool IsValidCodec2FramePacket(const CBuffer &, uint8 *, uint8 *);
     bool IsValidImbeFramePacket(const CBuffer &, uint8 *, uint8 *);

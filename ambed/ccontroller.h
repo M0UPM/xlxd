@@ -34,6 +34,8 @@
 // an xlxd server is "lost" when no keepalive arrives for this long (same as xlxd's own
 // TRANSCODER_KEEPALIVE_TIMEOUT: keepalive every 5 s, lost after 30 s)
 #define CLIENT_KEEPALIVE_TIMEOUT    30      // in seconds
+// most servers remembered at once (oldest lost one is forgotten first)
+#define CLIENT_MAX                  32
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // class
@@ -108,6 +110,7 @@ protected:
     };
     std::map<std::string, CClient> m_Clients;
     CTimePoint      m_LastClientCheck;
+    bool            m_bClientsFull;
 
     // thread
     std::atomic<bool> m_bStopThread;

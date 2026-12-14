@@ -592,7 +592,7 @@ void CStream::Task(void)
         CPacketQueue *queue;
 
         // anything coming in from codec client ?
-        if ( m_Socket.Receive(&Buffer, &Ip, 1) != -1 )
+        if ( (m_Socket.Receive(&Buffer, &Ip, 1) != -1) && IsFromClient(Ip) )
         {
             // crack packet
             if ( IsValidDvFramePacket(Buffer, &uiPid, Ambe) )
@@ -694,7 +694,7 @@ void CStream::TaskCodec2Input(void)
     uint8       ImbeData[IMBE_FRAME_SIZE];
 
     // anything coming in from codec client ?
-    if ( m_Socket.Receive(&Buffer, &Ip, 1) != -1 )
+    if ( (m_Socket.Receive(&Buffer, &Ip, 1) != -1) && IsFromClient(Ip) )
     {
         // crack Codec2 packet
         if ( IsValidCodec2FramePacket(Buffer, &uiPid, Codec2Data) )
@@ -835,7 +835,7 @@ void CStream::TaskImbeInput(void)
     uint8       Codec2Data[CODEC2_FRAME_SIZE];
 
     // anything coming in from codec client ?
-    if ( m_Socket.Receive(&Buffer, &Ip, 1) != -1 )
+    if ( (m_Socket.Receive(&Buffer, &Ip, 1) != -1) && IsFromClient(Ip) )
     {
         // crack IMBE packet
         if ( IsValidImbeFramePacket(Buffer, &uiPid, ImbeData) )
@@ -957,7 +957,7 @@ void CStream::TaskAcelpInput(void)
     int16_t     pcm240[ACELP_PCM_FRAME];
 
     // anything coming in from the Brew/TETRA client ?
-    if ( m_Socket.Receive(&Buffer, &Ip, 1) != -1 )
+    if ( (m_Socket.Receive(&Buffer, &Ip, 1) != -1) && IsFromClient(Ip) )
     {
         if ( IsValidAcelpFramePacket(Buffer, &uiPid, packed) )
         {

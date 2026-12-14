@@ -1,0 +1,14 @@
+[Unit]
+Description=Firewall rules for ambed and its dashboard (nftables table inet ambed)
+Before=ambed.service ambed-dashboard.service
+After=nftables.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/ambed-firewall.nft
+ExecStop=/usr/sbin/nft delete table inet ambed
+
+[Install]
+WantedBy=multi-user.target

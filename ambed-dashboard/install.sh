@@ -19,6 +19,8 @@ id ambed-dash >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/
 usermod -aG systemd-journal,video ambed-dash
 install -d /opt/ambed-dashboard
 install -m 755 ambed_dashboard.py /opt/ambed-dashboard/ambed_dashboard.py
+install -d -m 755 /opt/ambed-dashboard/fonts
+install -m 644 fonts/*.woff2 fonts/OFL.txt /opt/ambed-dashboard/fonts/
 [ -f /etc/default/ambed-dashboard ] || install -m 644 ambed-dashboard.default /etc/default/ambed-dashboard
 install -m 644 ambed-dashboard.service /etc/systemd/system/ambed-dashboard.service
 systemctl daemon-reload

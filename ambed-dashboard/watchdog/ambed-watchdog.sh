@@ -46,7 +46,13 @@ SYSFS_USB=${SYSFS_USB:-/sys/bus/usb/devices}
 DRY_RUN=${DRY_RUN:-0}    # 1 = only report what would be done
 
 CONF=${CONF:-/etc/default/ambed-watchdog}
+# shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
+
+# A stick's serial and name come from the USB device itself. Keep only safe characters:
+# the serial is used as a file name under $STATE and in patterns, and this runs as root.
+serial_of() { tr -cd 'A-Za-z0-9_-' 2>/dev/null < "$1/serial" | cut -c1-32; }
+product_of() { tr -cd 'A-Za-z0-9 ._+-' 2>/dev/null < "$1/product" | cut -c1-40; }
 
 STATE=${STATE:-/var/lib/ambed-watchdog}
 HIST="$STATE/restarts"
@@ -73,14 +79,14 @@ ftdi_devs() { local d; for d in "$SYSFS_USB"/*; do [ "$(cat "$d/idVendor" 2>/dev
 
 # make sure no FTDI device is left de-authorised (that makes ambed list it with a blank name)
 reauthorise() {
-    local d try
+    local d _try
     for d in $(ftdi_devs); do
         [ "$(cat "$d/authorized" 2>/dev/null)" = "0" ] || continue
-        for try in 1 2 3; do
+        for _try in 1 2 3; do
             run sh -c "echo 1 > '$d/authorized'" 2>/dev/null && break
             sleep 2
         done
-        [ "$DRY_RUN" = 1 ] || [ "$(cat "$d/authorized" 2>/dev/null)" = "1" ] || log 3 "$(basename "$d") ($(cat "$d/serial" 2>/dev/null || echo '?')) is switched off and would not re-enable — unplug and replug it"
+        [ "$DRY_RUN" = 1 ] || [ "$(cat "$d/authorized" 2>/dev/null)" = "1" ] || log 3 "$(basename "$d") ($(serial_of "$d")) is switched off and would not re-enable — unplug and replug it"
     done
 }
 
@@ -108,11 +114,11 @@ port_reset() {
         [ "$(cat "$d/authorized" 2>/dev/null)" = "1" ] || continue
         node=$(printf '/dev/bus/usb/%03d/%03d' "$(cat "$d/busnum")" "$(cat "$d/devnum")")
         [ -e "$node" ] || continue
-        if [ "$DRY_RUN" = 1 ]; then echo "would reset $node ($(cat "$d/serial" 2>/dev/null))"; n=$((n+1)); continue; fi
+        if [ "$DRY_RUN" = 1 ]; then echo "would reset $node ($(serial_of "$d"))"; n=$((n+1)); continue; fi
         if timeout "$RESET_TIMEOUT" python3 -c 'import fcntl,os,sys; fd=os.open(sys.argv[1],os.O_WRONLY); fcntl.ioctl(fd,21780,0); os.close(fd)' "$node" 2>/dev/null; then
             n=$((n+1))
         else
-            log 4 "USB reset of $(cat "$d/serial" 2>/dev/null || basename "$d") at $(basename "$d") failed or timed out"
+            log 4 "USB reset of $(serial_of "$d") at $(basename "$d") failed or timed out"
         fi
     done
     [ "$n" -eq 0 ] && log 4 "no FTDI devices found on USB to reset"
@@ -123,9 +129,10 @@ power_cycle() { # -> 0 if at least one hub was cycled
     local loc done=1
     for loc in $(stick_hubs); do
         log 6 "Power-cycling USB hub $loc"
-        run timeout 30 uhubctl -l "$loc" -a cycle -d 3 >/dev/null 2>&1 && done=0 || log 4 "uhubctl could not power-cycle hub $loc"
+        if run timeout 30 uhubctl -l "$loc" -a cycle -d 3 >/dev/null 2>&1; then done=0
+        else log 4 "uhubctl could not power-cycle hub $loc"; fi
     done
-    return $done
+    return "$done"
 }
 
 usb_reset() { # [escalate]  — escalate=1 means a gentler reset already failed to fix it
@@ -155,7 +162,7 @@ restart_ambed() { # reason [serial ...]  — serials of the sticks this restart 
     cnt=$( [ -f "$HIST" ] && wc -l < "$HIST" || echo 0 )
     if [ "$cnt" -ge "$MAX_RESTARTS" ]; then
         if [ "$REBOOT_LAST_RESORT" = 1 ]; then
-            local last; last=$(cat "$STATE/last-reboot" 2>/dev/null || echo 0)
+            local last; last=$(tr -cd "0-9" 2>/dev/null < "$STATE/last-reboot"); last=${last:-0}
             if [ $((now - last)) -ge "$REBOOT_MIN_GAP" ]; then
                 log 3 "Rebooting the Pi: $cnt restarts in the last $((WINDOW/60)) min did not fix ambed ($reason)"
                 [ "$DRY_RUN" = 1 ] || { echo "$now" > "$STATE/last-reboot"; rm -f "$HIST"; }
@@ -172,10 +179,11 @@ restart_ambed() { # reason [serial ...]  — serials of the sticks this restart 
     rm -f "$GAVEUP"
     # a restart within the last 10 minutes didn't fix it: use the stronger reset this time
     local escalate=0
-    [ -f "$HIST" ] && [ $((now - $(tail -1 "$HIST"))) -le 600 ] && escalate=1
+    local lastr; lastr=$(tail -1 "$HIST" 2>/dev/null | tr -cd '0-9')
+    [ -n "$lastr" ] && [ $((now - lastr)) -le 600 ] && escalate=1
     log 4 "Restarting ambed$( [ "$escalate" = 1 ] && echo ' (with a stronger USB reset)'): $reason"
     local ser; for ser in "$@"; do
-        [ "$DRY_RUN" = 1 ] || echo $(( $(cat "$BADDIR/$ser" 2>/dev/null || echo 0) + 1 )) > "$BADDIR/$ser"
+        [ "$DRY_RUN" = 1 ] || echo $(( $(tr -cd '0-9' 2>/dev/null < "$BADDIR/$ser") + 0 + 1 )) > "$BADDIR/$ser"
     done
     run systemctl stop "$UNIT"
     # whatever happens during the reset (error, hang, Ctrl-C), ambed gets started again
@@ -193,7 +201,7 @@ usb_sticks() {
     local d prod ser drv i
     for d in "$SYSFS_USB"/*; do
         [ "$(cat "$d/idVendor" 2>/dev/null)" = "0403" ] || continue
-        prod=$(cat "$d/product" 2>/dev/null); ser=$(cat "$d/serial" 2>/dev/null)
+        prod=$(product_of "$d"); ser=$(serial_of "$d")
         [ -n "$ser" ] || continue
         grep -Eq "$STICK_MATCH" <<<"$prod" || continue
         drv=""
@@ -208,8 +216,8 @@ ambed_sticks() {
     awk '
       /AMBEd started and listening/ { done=1 }
       done { next }
-      /^Description : .* Serial : / { s=$NF; seen[s]=1; order[++n]=s }
-      /^Opening .*:[^ ]+ device/ { split($2,a,":"); cur=a[length(a)] }
+      /^Description : .* Serial : / { s=$NF; gsub(/[^A-Za-z0-9_-]/,"",s); s=substr(s,1,32); if (s=="") next; seen[s]=1; order[++n]=s }
+      /^Opening .*:[^ ]+ device/ { split($2,a,":"); cur=a[length(a)]; gsub(/[^A-Za-z0-9_-]/,"",cur); cur=substr(cur,1,32) }
       /^ReadDeviceVersion/ && cur!="" { st[cur]="ok"; cur="" }
       /^FTDI function .* error/ && cur!="" { st[cur]="failed"; why[cur]=$3" error "$5; cur="" }
       END { for (i=1;i<=n;i++) { s=order[i]; print s, (s in st ? st[s] : "skipped"), (s in why ? why[s] : "-") } }
@@ -221,7 +229,7 @@ stick_problems() { # sets PROBLEMS (text) and PSERIALS (serials) from journal li
     local usb amb line ser prod drv st why bad
     usb=$(usb_sticks); amb=$(ambed_sticks "$1")
     add() { # serial text
-        bad=$(cat "$BADDIR/$1" 2>/dev/null || echo 0)
+        bad=$(tr -cd "0-9" 2>/dev/null < "$BADDIR/$1"); bad=${bad:-0}
         if [ "$bad" -ge "$BAD_AFTER" ]; then
             if [ ! -f "$BADDIR/$1.reported" ]; then
                 log 3 "Stick $1 is still not working after $bad restarts ($2) — leaving it alone. Check or replace it; the watchdog will pick it up again once it works."
@@ -358,18 +366,18 @@ do_status() {
     amb=$(ambed_sticks "$LINES"); usb=$(usb_sticks)
     while IFS='|' read -r ser prod drv; do
         [ -n "$ser" ] || continue
-        st=$(grep -E "^$ser " <<<"$amb" | awk '{print $2}'); f=$(cat "$BADDIR/$ser" 2>/dev/null || echo 0)
+        st=$(grep -E "^$ser " <<<"$amb" | awk '{print $2}'); f=$(tr -cd '0-9' 2>/dev/null < "$BADDIR/$ser"); f=${f:-0}
         printf '%-10s %-12s %-7s %-9s %-8s %s%s\n' "$ser" "$prod" yes "${drv:--}" "${st:-not seen}" "$f" "$( [ -f "$BADDIR/$ser.reported" ] && echo ' (given up)')"
         seen="$seen $ser"
     done <<<"$usb"
     while read -r ser st why; do
         [ -n "$ser" ] || continue
         case " $seen " in *" $ser "*) continue ;; esac
-        printf '%-10s %-12s %-7s %-9s %-8s %s\n' "$ser" "-" NO "-" "$st" "$(cat "$BADDIR/$ser" 2>/dev/null || echo 0)"
+        printf '%-10s %-12s %-7s %-9s %-8s %s\n' "$ser" "-" NO "-" "$st" "$(tr -cd '0-9' 2>/dev/null < "$BADDIR/$ser" || true)"
     done <<<"$amb"
     [ -z "$usb$amb" ] && echo "(no vocoder sticks found)"
     local d; for d in $(ftdi_devs); do
-        [ "$(cat "$d/authorized" 2>/dev/null)" = "0" ] && echo "!! $(basename "$d") ($(cat "$d/serial" 2>/dev/null || echo 'serial unknown')) is SWITCHED OFF on USB (authorized=0)"
+        [ "$(cat "$d/authorized" 2>/dev/null)" = "0" ] && echo "!! $(basename "$d") ($(serial_of "$d")) is SWITCHED OFF on USB (authorized=0)"
     done
     local nb; nb=$(grep -cE '^Description :\s*Serial :\s*$' <<<"$LINES")
     [ "$nb" -gt 0 ] && echo "!! ambed listed $nb stick(s) with a blank name/serial — it could not read them"

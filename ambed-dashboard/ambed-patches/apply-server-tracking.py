@@ -30,6 +30,33 @@ void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
     auto it = m_Clients.find(key);
     if ( it == m_Clients.end() )
     {
+        // keep the list bounded: anyone can send a keepalive, so a flood of made-up
+        // callsigns / addresses must not grow memory or the journal without limit
+        if ( m_Clients.size() >= CLIENT_MAX )
+        {
+            // forget the server that has been lost the longest
+            auto old = m_Clients.end();
+            for ( auto c = m_Clients.begin(); c != m_Clients.end(); ++c )
+            {
+                if ( !c->second.Connected &&
+                     ((old == m_Clients.end()) || (c->second.LastSeen.DurationSinceNow() > old->second.LastSeen.DurationSinceNow())) )
+                {
+                    old = c;
+                }
+            }
+            if ( old == m_Clients.end() )
+            {
+                // all connected: ignore newcomers, and say so once until there is room again
+                if ( !m_bClientsFull )
+                {
+                    std::cout << "Server list full (" << CLIENT_MAX << " connected), ignoring " << key << std::endl;
+                    m_bClientsFull = true;
+                }
+                return;
+            }
+            m_Clients.erase(old);
+        }
+        m_bClientsFull = false;
         std::cout << "Server " << key << " connected" << std::endl;
         it = m_Clients.insert(std::make_pair(key, CClient())).first;
     }
@@ -72,6 +99,8 @@ H_TOP = '''#include <map>
 // an xlxd server is "lost" when no keepalive arrives for this long (same as xlxd's own
 // TRANSCODER_KEEPALIVE_TIMEOUT: keepalive every 5 s, lost after 30 s)
 #define CLIENT_KEEPALIVE_TIMEOUT    30      // in seconds
+// most servers remembered at once (oldest lost one is forgotten first)
+#define CLIENT_MAX                  32
 
 '''
 
@@ -90,6 +119,7 @@ H_MEMBERS = '''
     };
     std::map<std::string, CClient> m_Clients;
     CTimePoint      m_LastClientCheck;
+    bool            m_bClientsFull;
 '''
 
 # ---------------------------------------------------------------- helpers
@@ -146,7 +176,13 @@ def patch_cpp(src):
          r'^(?P<ind>[ \t]*)bool\s+timeout\s*;'],
         lambda m: CPP_CHECK.format(i=m.group('ind')),
         'the "// HandleTimout/keepalive" (bool timeout;) loop at the end of CController::Task')
-    # 4. the two new functions, before the streams-management section
+    # 4. initialise the "list full" flag in the constructor
+    t = insert_after(
+        t,
+        [r'^CController::CController\(\s*\)\s*\n\{[ \t]*\n'],
+        '    m_bClientsFull = false;\n',
+        'the CController::CController() constructor')
+    # 5. the two new functions, before the streams-management section
     t = insert_before(
         t,
         [r'^/{20,}[ \t]*\n// *streams management',
@@ -195,7 +231,7 @@ def main():
     jobs = [(h, patch_h, 'm_Clients'), (cpp, patch_cpp, 'CController::ClientSeen')]
     new = {}
     for path, fn, marker in jobs:
-        src = open(path).read()
+        src = open(path, encoding='utf-8').read()
         if marker in src:
             print('already done : %s' % path)
             continue
@@ -210,7 +246,7 @@ def main():
     for path, text in new.items():
         if not os.path.exists(path + '.orig'):
             shutil.copy2(path, path + '.orig')
-        with open(path, 'w') as f:
+        with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
         print('patched      : %s  (original kept as %s.orig)' % (path, os.path.basename(path)))
     print('Done. Now rebuild ambed.')
