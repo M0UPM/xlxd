@@ -1,0 +1,9 @@
+# TETRA ACELP codec (ETSI EN 300 395-2, ETSI-derived) - fetched at build
+# time by fetch-octetra.sh, NOT committed.
+*.c
+*.h
+*.o
+.fetch_tmp/
+# ...but keep our own files in this directory:
+!fetch-octetra.sh
+!.gitignore

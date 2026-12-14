@@ -25,8 +25,17 @@
 #ifndef ccontroller_h
 #define ccontroller_h
 
+#include <map>
+#include <string>
 #include "ccallsign.h"
 #include "cstream.h"
+#include "ctimepoint.h"
+
+// an xlxd server is "lost" when no keepalive arrives for this long (same as xlxd's own
+// TRANSCODER_KEEPALIVE_TIMEOUT: keepalive every 5 s, lost after 30 s)
+#define CLIENT_KEEPALIVE_TIMEOUT    30      // in seconds
+// most servers remembered at once (oldest lost one is forgotten first)
+#define CLIENT_MAX                  32
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // class
@@ -55,7 +64,7 @@ public:
     void SetListenIp(const CIp &ip)     { m_Ip = ip; }
 
     // streams management
-    CStream *OpenStream(const CCallsign &, const CIp &, uint8, uint8, uint8, uint8);
+    CStream *OpenStream(const CCallsign &, const CIp &, uint8, uint8, uint8, uint8, uint8);
     void CloseStream(CStream *);
     void CloseStream(uint16);
 
@@ -66,7 +75,7 @@ public:
 protected:
     // packet decoding helpers
     bool IsValidKeepAlivePacket(const CBuffer &, CCallsign *);
-    bool IsValidOpenstreamPacket(const CBuffer &, CCallsign *, uint8 *, uint8 *, uint8 *, uint8 *);
+    bool IsValidOpenstreamPacket(const CBuffer &, CCallsign *, uint8 *, uint8 *, uint8 *, uint8 *, uint8 *);
     bool IsValidClosestreamPacket(const CBuffer &, uint16 *);
     
     // packet encoding helpers
@@ -77,6 +86,10 @@ protected:
     // codec helpers
     bool IsValidCodecIn(uint8);
     bool IsValidCodecOut(uint8);
+
+    // xlxd server tracking (from keepalives and stream requests)
+    void ClientSeen(const CCallsign &, const CIp &);
+    void CheckClients(void);
     
 protected:
     // control socket
@@ -88,6 +101,16 @@ protected:
     uint16                 m_uiMaxStreams;
     std::mutex             m_Mutex;
     std::vector<CStream *> m_Streams;
+
+    // xlxd servers that have talked to us: key "CALLSIGN at IP"
+    struct CClient
+    {
+        CTimePoint  LastSeen;
+        bool        Connected;
+    };
+    std::map<std::string, CClient> m_Clients;
+    CTimePoint      m_LastClientCheck;
+    bool            m_bClientsFull;
 
     // thread
     std::atomic<bool> m_bStopThread;

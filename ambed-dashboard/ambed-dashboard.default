@@ -1,0 +1,24 @@
+# /etc/default/ambed-dashboard — restart ambed-dashboard after editing
+#
+# Address to listen on. 0.0.0.0 = every interface. To keep it to one network, put
+# that interface's address here (e.g. the Pi's LAN or Tailscale address), or
+# 127.0.0.1 if you only reach it through a reverse proxy on the same Pi.
+AMBED_DASH_LISTEN=0.0.0.0
+AMBED_DASH_PORT=8095
+AMBED_DASH_UNIT=ambed.service
+# journal lines to read back at start-up
+AMBED_DASH_BACKLOG=20000
+
+# Host names the dashboard answers to, besides IP addresses, localhost and this
+# Pi's own name (and name.local). Add any DNS / Tailscale / proxy name you open it
+# with, separated by spaces. Other names get "421 unknown host name"; this stops a
+# web page on another site from reading the dashboard through your browser.
+# * = answer to any name.
+#AMBED_DASH_HOSTS="ambed.example.net raspberrypi.tailnet-name.ts.net"
+
+# Optional login (HTTP basic auth). Set both. Make the hash with:
+#   printf '%s' 'your-password' | sha256sum
+# Basic auth over plain http can be read on the network: use it on your LAN or
+# Tailscale, or behind an https reverse proxy, not straight on the internet.
+#AMBED_DASH_USER=adrian
+#AMBED_DASH_PASSWORD_SHA256=

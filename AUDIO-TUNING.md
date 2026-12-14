@@ -18,7 +18,8 @@ way out.
   DMR     ───────────────────────┴──▶  DMR AMBE ──▶  DMR_TO_PCM   ──┐
   D-Star  ────────────────────────────────────────▶  DSTAR_TO_PCM ──┤
   M17     ────────────────────────────────────────▶  M17_TO_PCM   ──┼──▶ filter ──▶ AGC
-  P25     ────────────────────────────────────────▶  P25_TO_PCM   ──┘
+  P25     ────────────────────────────────────────▶  P25_TO_PCM   ──┤
+  TETRA   ────────────────────────────────────────▶  ACELP_TO_PCM ──┘
 ```
 
 **Outgoing**, from the AGC to the listening radios:
@@ -31,7 +32,8 @@ way out.
         │                                   └──▶  DMR_TO_NXDN ────────▶  NXDN
         ├──▶  PCM_TO_DSTAR ───────────────────────────────────────────▶  D-Star
         ├──▶  PCM_TO_M17   ───────────────────────────────────────────▶  M17
-        └──▶  PCM_TO_P25   ───────────────────────────────────────────▶  P25
+        ├──▶  PCM_TO_P25   ───────────────────────────────────────────▶  P25
+        └──▶  PCM_TO_ACELP ───────────────────────────────────────────▶  TETRA
 ```
 
 DMR, YSF and NXDN share a codec, so audio between those three modes doesn't go
@@ -42,7 +44,7 @@ through AMBEd at all. It goes straight from `DMR AMBE` on the incoming side to
   arrive, and `YSF_TO_DMR` and `NXDN_TO_DMR` in `xlxd.ini` set their level on
   the way in. AMBEd only ever sees them as DMR. On the way out, `DMR_TO_YSF`
   and `DMR_TO_NXDN` set the level YSF and NXDN listeners hear.
-- **D-Star, DMR, M17 and P25** are decoded by AMBEd. `<MODE>_TO_PCM` in
+- **D-Star, DMR, M17, P25 and TETRA** are decoded by AMBEd. `<MODE>_TO_PCM` in
   `ambed.ini` sets each mode's level going into the AGC, and `PCM_TO_<MODE>`
   sets the level it is encoded at on the way out.
 - **The AGC** in AMBEd evens out the differences between stations. If the
@@ -58,6 +60,7 @@ So the work splits in two:
 | DMR | `DMR_TO_PCM` in `ambed.ini` | `PCM_TO_DMR` in `ambed.ini` |
 | M17 | `M17_TO_PCM` in `ambed.ini` | `PCM_TO_M17` in `ambed.ini` |
 | P25 | `P25_TO_PCM` in `ambed.ini` | `PCM_TO_P25` in `ambed.ini` |
+| TETRA | `ACELP_TO_PCM` in `ambed.ini` | `PCM_TO_ACELP` in `ambed.ini` |
 | YSF | `YSF_TO_DMR` in `xlxd.ini` | `DMR_TO_YSF` in `xlxd.ini` |
 | NXDN | `NXDN_TO_DMR` in `xlxd.ini` | `DMR_TO_NXDN` in `xlxd.ini` |
 
@@ -306,7 +309,7 @@ higher or lower. See `AGC_TARGET` in `ambed/README.md`.
 3. At least 10 seconds of speech per over (500+ voice frames), one mode at a
    time, several overs.
 4. Tune `DMR_TO_PCM` until DMR's gain average is about 0 dB.
-5. Tune `DSTAR_TO_PCM`, `M17_TO_PCM` and `P25_TO_PCM` the same way.
+5. Tune `DSTAR_TO_PCM`, `M17_TO_PCM`, `P25_TO_PCM` and `ACELP_TO_PCM` the same way.
 6. Tune `YSF_TO_DMR` and `NXDN_TO_DMR` in `xlxd.ini`, in small steps, until
    YSF and NXDN match DMR.
 7. Set `PCM_TO_<MODE>` by ear against same-mode audio, and check for

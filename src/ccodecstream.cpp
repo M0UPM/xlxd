@@ -85,7 +85,7 @@ static bool BoundedJoin(std::thread *t, int timeoutMs)
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
 
-CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3)
+CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCodecIn, uint8 uiCodecOut1, uint8 uiCodecOut2, uint8 uiCodecOut3, uint8 uiCodecOut4)
 {
     m_bStopThread = false;
     m_pThread = NULL;
@@ -95,6 +95,8 @@ CCodecStream::CCodecStream(CPacketStream *PacketStream, uint16 uiId, uint8 uiCod
     m_uiCodecOut1 = uiCodecOut1;
     m_uiCodecOut2 = uiCodecOut2;
     m_uiCodecOut3 = uiCodecOut3;
+    m_uiCodecOut4 = uiCodecOut4;
+    m_uiAcelpOutCntr = 0;
     m_bConnected = false;
     m_fPingMin = -1;
     m_fPingMax = -1;
@@ -592,7 +594,8 @@ void CCodecStream::Task(void)
     CIp     Ip;
     uint8   Ambe1[AMBE_FRAME_SIZE];
     uint8   Ambe2[AMBE_FRAME_SIZE];
-    uint8   Ambe3[IMBE_SIZE];
+    uint8   Ambe3[1 + ACELP_SIZE];      // largest 3rd output: TETRA valid flag + ACELP
+    uint8   Ambe4[1 + ACELP_SIZE];      // 4th output: TETRA valid flag + ACELP
     uint8   DStarSync[] = { 0x55,0x2D,0x16 };
 
     // ---- Phase 1: handle ambed response (lookup + slot-fill in place) ----
@@ -610,7 +613,8 @@ void CCodecStream::Task(void)
     // regardless of arrival order or interleaved drops.
     if ( m_Socket.Receive(&Buffer, &Ip, 5) != -1 )
     {
-        if ( IsValidAmbePacket(Buffer, Ambe1, Ambe2, Ambe3) )
+        ::memset(Ambe4, 0, sizeof(Ambe4));
+        if ( IsValidAmbePacket(Buffer, Ambe1, Ambe2, Ambe3, Ambe4) )
         {
             m_TimeoutTimer.Now();
 
@@ -695,11 +699,18 @@ void CCodecStream::Task(void)
                             if ( !Packet->HasImbeData() )
                                 Packet->SetAmbe(codec, data);
                             break;
+                        case CODEC_ACELP:
+                            // TETRA output: data = valid flag + 35 packed ACELP bytes,
+                            // valid on one frame in three (one 60 ms TETRA message)
+                            if ( data[0] && !Packet->HasAcelpData() )
+                                Packet->SetAmbe(codec, data + 1);
+                            break;
                     }
                 };
                 fillIfMissing(m_uiCodecOut1, Ambe1);
                 fillIfMissing(m_uiCodecOut2, Ambe2);
                 fillIfMissing(m_uiCodecOut3, Ambe3);
+                fillIfMissing(m_uiCodecOut4, Ambe4);
                 m_PendingTranscode.erase(it);
             }
             else
@@ -949,6 +960,12 @@ void CCodecStream::Task(void)
         m_StatsTimer.Now();
         m_uiTotalPackets++;
 
+        // ACELP: one Brew message becomes 3 output frames (fp + 2 fan-out
+        // copies). Give each consecutive per-stream D-Star/DMR/YSF positions.
+        // Set here because the codec stream releases with raw push(), which
+        // never runs UpdatePids, and the slow-data synthesis below keys on it.
+        if ( m_uiCodecIn == CODEC_ACELP ) { fp->ResetPids(); fp->UpdatePids(m_uiAcelpOutCntr++); }
+
         // ---- D-Star slow-data synthesis (cross-mode → AMBE+ egress) ----
         //
         // A strict D-Star decoder (Icom RP2C / G3 hardware) silently
@@ -1107,6 +1124,57 @@ void CCodecStream::Task(void)
         m_JitterBuffer.push(Packet);
         m_PendingTranscode[sendPid] = fp;
 
+        // ACELP (TETRA) fan-out: one Brew message = 2 x 30ms ACELP frames
+        // = 480 PCM = 3 x 20ms AMBE outputs from ambed, tagged sendPid,
+        // sendPid+1, sendPid+2. xlxd pushes ONE frame per message, so add
+        // two more jitter slots + pending entries here to receive the
+        // extra two outputs. The copies are independent (deep-copy ctor),
+        // owned by the jitter buffer, freed normally on pop. They are
+        // never re-sent to ambed (the send below runs only for fp). Their
+        // ACELP data is cleared so even a stray GetAmbe() returns nothing.
+        if ( m_uiCodecIn == CODEC_ACELP && !fp->IsLastPacket() )
+        {
+            CDvFramePacket *fp2 = new CDvFramePacket(*fp);
+            CDvFramePacket *fp3 = new CDvFramePacket(*fp);
+            fp2->ClearAcelp();
+            fp3->ClearAcelp();
+            // Copies inherit fp's per-mode packet ids. Give each its own
+            // consecutive position from m_uiAcelpOutCntr (fp took the one
+            // before them, above) so the 3 frames form one DMR triplet and
+            // continue the D-Star 0..20 / YSF sequences. This must be done
+            // here: Phase 2 releases with raw push(), which never calls
+            // UpdatePids().
+            fp2->ResetPids(); fp2->UpdatePids(m_uiAcelpOutCntr++);
+            fp3->ResetPids(); fp3->UpdatePids(m_uiAcelpOutCntr++);
+            // Copies inherited fp's D-Star slow data; give each its own
+            // in-sequence slow data (sync only on frame 0 of the 21 cycle).
+            if ( m_uiCodecOut1 == CODEC_AMBEPLUS || m_uiCodecOut2 == CODEC_AMBEPLUS )
+            {
+                CDvFramePacket *cp[2] = { fp2, fp3 };
+                for ( int c = 0; c < 2; c++ )
+                {
+                    uint8 dv[3];
+                    if ( (cp[c]->GetPacketId() % 21) == 0 )
+                    {
+                        ::memcpy(dv, DStarSync, sizeof(dv));
+                        if ( m_uiSlowDataCycle == 0U ) m_SlowData.BeginTextCycle();
+                        else m_SlowData.BeginHeaderCycle();
+                        m_uiSlowDataCycle++;
+                    }
+                    else
+                    {
+                        m_SlowData.GetSlowData(dv);
+                    }
+                    cp[c]->SetDvData(dv);
+                }
+            }
+            m_JitterBuffer.push(fp2);
+            m_JitterBuffer.push(fp3);
+            m_PendingTranscode[(uint8)(sendPid + 1)] = fp2;
+            m_PendingTranscode[(uint8)(sendPid + 2)] = fp3;
+            m_pLastVoiceInJitter = fp3;   // newest voice frame (pre-EoT marker target)
+        }
+
         // Diagnostic: track peak jitter-buffer occupancy seen during
         // the stream. Sampled here (immediately after every push,
         // before Phase 2 has had a chance to drain) — this is the
@@ -1160,6 +1228,9 @@ void CCodecStream::Task(void)
         {
             EncodeAmbePacket(&Buffer, ambeData);
             m_Socket.Send(Buffer, m_Ip, m_uiPort);
+            // ACELP reserved 3 PID slots (sendPid..sendPid+2); EncodeAmbePacket
+            // advanced m_uiPid by 1, so advance 2 more to skip the reserved run.
+            if ( m_uiCodecIn == CODEC_ACELP ) { m_uiPid += 2; }
         }
         else
         {
@@ -1193,7 +1264,7 @@ void CCodecStream::Task(void)
 ////////////////////////////////////////////////////////////////////////////////////////
 /// packet decoding helpers
 
-bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 *Ambe2, uint8 *Ambe3)
+bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 *Ambe2, uint8 *Ambe3, uint8 *Ambe4)
 {
     bool valid = false;
 
@@ -1214,6 +1285,44 @@ bool CCodecStream::IsValidAmbePacket(const CBuffer &Buffer, uint8 *Ambe1, uint8 
             ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
             // third output is 11 bytes (IMBE)
             ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), IMBE_SIZE);
+            valid = true;
+        }
+    }
+    // TETRA 4-codec response (D-Star/DMR input, P25 3rd + ACELP 4th output):
+    // the 32-byte 3-codec layout + codec4(1) + valid(1) + acelp(35) = 69 bytes.
+    else if ( Buffer.size() == TRANSCODER_PACKET_SIZE_4CODEC_ACELP )
+    {
+        uint8 codec1 = Buffer.data()[TRANSCODER_PACKET_CODEC_OFFSET];
+        uint8 codec2 = Buffer.data()[TRANSCODER_PACKET_CODEC2_OFFSET];
+        uint8 codec3 = Buffer.data()[TRANSCODER_PACKET_CODEC3_OFFSET];
+        uint8 codec4 = Buffer.data()[TRANSCODER_PACKET_CODEC4_OFFSET];
+
+        if ( codec1 == m_uiCodecOut1 && codec2 == m_uiCodecOut2 && codec3 == m_uiCodecOut3 && codec4 == m_uiCodecOut4 )
+        {
+            ::memcpy(Ambe1, &(Buffer.data()[TRANSCODER_PACKET_AMBE1_OFFSET]), AMBE_FRAME_SIZE);
+            ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
+            ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), IMBE_SIZE);
+            ::memcpy(Ambe4, &(Buffer.data()[TRANSCODER_PACKET_AMBE4_OFFSET]), 1 + ACELP_SIZE);
+            valid = true;
+        }
+    }
+    // TETRA 3-codec response (D-Star/DMR input, ACELP as 3rd output):
+    // codec1(1) + pid(1) + ambe1(9) + codec2(1) + codec2_data(8) + codec3(1)
+    // + valid(1) + acelp(35) = 57 bytes. valid is set on one frame in three:
+    // a 60 ms TETRA message per 3 x 20 ms frames.
+    else if ( Buffer.size() == TRANSCODER_PACKET_SIZE_3CODEC_ACELP )
+    {
+        uint8 codec1 = Buffer.data()[TRANSCODER_PACKET_CODEC_OFFSET];
+        uint8 codec2 = Buffer.data()[TRANSCODER_PACKET_CODEC2_OFFSET];
+        uint8 codec3 = Buffer.data()[TRANSCODER_PACKET_CODEC3_OFFSET];
+
+        // verify codecs match what we requested
+        if ( codec1 == m_uiCodecOut1 && codec2 == m_uiCodecOut2 && codec3 == m_uiCodecOut3 )
+        {
+            ::memcpy(Ambe1, &(Buffer.data()[TRANSCODER_PACKET_AMBE1_OFFSET]), AMBE_FRAME_SIZE);
+            ::memcpy(Ambe2, &(Buffer.data()[TRANSCODER_PACKET_AMBE2_OFFSET]), CODEC2_FRAME_SIZE);
+            // third output: valid flag + 35 bytes of packed ACELP
+            ::memcpy(Ambe3, &(Buffer.data()[TRANSCODER_PACKET_AMBE3_OFFSET]), 1 + ACELP_SIZE);
             valid = true;
         }
     }
@@ -1330,6 +1439,10 @@ void CCodecStream::EncodeAmbePacket(CBuffer *Buffer, const uint8 *Ambe)
     else if ( m_uiCodecIn == CODEC_IMBE )
     {
         Buffer->Append((uint8 *)Ambe, IMBE_SIZE);          // 11 bytes for IMBE
+    }
+    else if ( m_uiCodecIn == CODEC_ACELP )
+    {
+        Buffer->Append((uint8 *)Ambe, ACELP_SIZE);         // 35 bytes packed (2x137 ACELP)
     }
     else
     {

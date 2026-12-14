@@ -21,6 +21,7 @@ The sources are published under GPL Licenses.
 - **XRF**: XRF/DExtra Reflector Peering (peer-only, same AMBE+ codec as D-Star - no transcoding needed)
 - **DCS**: DCS Reflector Peering (peer-only, same AMBE+ codec as D-Star - no transcoding needed)
 - **M17**: Full M17 protocol support with Codec2 software transcoding
+- **TETRA**: Brew server for FlowStation/BlueStation TETRA base stations (ACELP software transcoding in AMBEd)
 - **XLX Interlink**: Protocol for linking reflectors (revision 3 with M17 Codec2 support)
 
 ---
@@ -104,23 +105,37 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 
 ## Important: AMBEd Update Required for XLX v2.6.0+
 
-**If you are upgrading to XLX v2.6.0 or later, you MUST also update your AMBEd (AMBE transcoder daemon).**
+**If you are upgrading to XLX v2.6.0 or later, you MUST also update your AMBEd (AMBE transcoder daemon).** This repository contains XLX v2.7.0 and AMBEd v1.5.0, and they should always be built and updated together.
 
 ### Version Compatibility
 
 | XLX Version | AMBEd Version | Transcoding Support |
 |-------------|---------------|---------------------|
-| v2.6.0+ | v1.4.0+ | Full support (D-Star/DMR/YSF ↔ M17 ↔ P25) |
+| v2.7.0 (this repository) | v1.5.0 (this repository) | Full support (D-Star/DMR/YSF/NXDN ↔ M17 ↔ P25 ↔ TETRA) |
+| v2.6.0+ | v1.4.0+ | Full support except TETRA (D-Star/DMR/YSF ↔ M17 ↔ P25) |
 | v2.6.0+ | v1.3.x | D-Star ↔ DMR only (no M17/P25) |
 | v2.5.x | v1.3.x | D-Star ↔ DMR only |
 
-**AMBEd v1.4.0** includes:
+**AMBEd v1.5.0** adds:
+- `ambed.ini` config file, reloaded every 3 minutes, so levels can be tuned without a rebuild or restart. Run it as `ambed /ambed/ambed.ini`; a listen IP as the only argument (`ambed 0.0.0.0`) still works too
+- One audio chain for every path: decode → `<MODE>_TO_PCM` → bandpass filter → AGC → `PCM_TO_<MODE>` → encode
+- A speaker-levelling AGC, rebuilt for each stream
+- In this repository, a TETRA ACELP software vocoder (encode and decode) for the Brew server, fetched at build time (see [Building AMBEd with TETRA Support](#building-ambed-with-tetra-support))
+
+See the [AMBEd README](ambed/README.md) and the [Audio Tuning Guide](AUDIO-TUNING.md) for the settings.
+
+**AMBEd v1.4.0** added:
 - Codec2 software vocoder for M17 transcoding (encode and decode)
 - IMBE software vocoder for P25 transcoding (encode and decode)
 - Multi-codec response protocol supporting up to 3 output codecs per stream
 - Dynamic max concurrent streams calculated from available hardware channels
 - DSCP/QoS marking for voice packets (configurable, default EF/46)
 - Byte-order fix for DVSI hardware PCM output
+
+**TETRA (Brew) support** needs this repository's xlxd and AMBEd, updated together:
+- While a TETRA radio is connected, xlxd asks AMBEd for TETRA audio as a fourth output, which an AMBEd without the TETRA vocoder doesn't understand. D-Star/DMR transcoding can then fail while the TETRA radio is on
+- An older xlxd never asks for TETRA audio, so D-Star/DMR → TETRA stays silent
+- Update AMBEd first, then xlxd, as in the steps below
 
 ### Upgrade Steps
 
@@ -137,13 +152,15 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
    make clean && make && make install
    ```
 
-3. Restart both services:
+   The first build needs `git` and internet access, to fetch the TETRA codec. `make install` only copies `ambed.ini` if there isn't one already, so your tuning is kept.
+
+3. Restart both services, AMBEd first:
    ```bash
    systemctl restart ambed
    systemctl restart xlxd
    ```
 
-### Current Transcoding Support (v2.6.0 + AMBEd v1.4.0)
+### Current Transcoding Support (v2.7.0 + AMBEd v1.5.0)
 
 | Path | Status | Notes |
 |------|--------|-------|
@@ -158,6 +175,9 @@ xlxd checks `xlxd.ini` every 3 minutes and reloads it when it changes. Most sett
 | P25 → M17 | Working | Software IMBE decode + software Codec2 encode |
 | D-Star/DMR/YSF → P25 | Working | Hardware AMBE decode + software IMBE encode |
 | M17 → P25 | Working | Software Codec2 decode + software IMBE encode |
+| TETRA → D-Star/DMR/YSF/NXDN | Working | Software ACELP decode + hardware AMBE encode |
+| TETRA → P25 | Working | Software ACELP decode + software IMBE encode |
+| D-Star/DMR/YSF/NXDN → TETRA | Working | Hardware AMBE decode + software ACELP encode, while a TETRA base station is connected (see [TETRA (Brew) Support](#tetra-brew-support)) |
 
 ### DMR/YSF/NXDN Audio Level Balancing
 
@@ -414,6 +434,7 @@ XLX Server requires the following ports to be open and forwarded properly:
 | 12345-12346 | UDP | Icom Terminal |
 | 40000 | UDP | Icom Terminal DV |
 | 21110 | UDP | Yaesu IMRS |
+| 8443 | TCP | TETRA Brew server (FlowStation/BlueStation) |
 
 ---
 
@@ -527,7 +548,7 @@ CPacketQueue (base)
 
 Most protocol handlers use a split RX/TX thread architecture. The receive thread (RxTask) handles inbound packets, stream open/close, and timeout detection. The transmit thread (TxTask) handles outbound packet queuing, keepalives, and peer management, waking via a condition variable when packets are queued.
 
-**Split RX/TX threads:** DExtra (XRF), DPlus (REF), DCS, M17, YSF, NXDN, P25
+**Split RX/TX threads:** DExtra (XRF), DPlus (REF), DCS, M17, YSF, NXDN, P25, Brew (TETRA)
 **Single thread (legacy):** XLX interlink, DMR+ (DMRplus), DMR MMDVM
 
 This separation was introduced to prevent transmission tail loss — in the original single-threaded design, time spent processing outbound packets could delay reception of inbound packets, causing the final frames of a transmission to be missed or the stream to time out prematurely. With split threads, the RX path is never blocked by TX processing.
@@ -936,6 +957,174 @@ XLX (client)                           DCS (server)
 
 ---
 
+## TETRA (Brew) Support
+
+xlxd includes a Brew server, so a TETRA base station running
+[FlowStation](https://github.com/razvanzeces/flowstation) (or BlueStation) can
+connect to the reflector directly, the same way it would connect to
+TetraPack. TETRA radios on that base station then talk to
+D-Star, DMR, YSF, NXDN and P25 users on the reflector's modules.
+
+### How It Works
+
+- xlxd listens for Brew connections on **TCP 8443** (plain WebSocket, `ws://`).
+- The base station logs in with HTTP Digest. The reflector is
+  **passwordless**: the username identifies the station, and any password is
+  accepted (the same ID-based trust as the DMR/YSF/NXDN/P25 protocols).
+- Each TETRA talk group (GSSI) maps to one reflector module, using the same
+  4000-block convention as DMR: **GSSI 4001 = module A, 4002 = B … 4026 = Z**.
+  4000 is not used.
+- Voice is transcoded by AMBEd: TETRA ACELP is decoded in software, then
+  encoded to AMBE+/AMBE2+ by the DVSI hardware for D-Star/DMR, and to IMBE in
+  software for P25. In the other direction, D-Star/DMR/YSF/NXDN audio is
+  encoded to ACELP in software.
+
+Each Brew voice message carries 60 ms of audio, so AMBEd turns one TETRA
+message into three 20 ms AMBE frames, and three AMBE frames back into one
+TETRA message:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                  TETRA ↔ DMR/D-Star Transcoding (via AMBEd)                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│   TETRA Radio                   AMBEd                      DMR/D-Star       │
+│   (ACELP)                    (transcoder)                    (AMBE)         │
+│        │                          │                           │             │
+│        ▼                          ▼                           ▼             │
+│   ┌─────────┐              ┌─────────────┐              ┌─────────┐         │
+│   │  ACELP  │─────────────▶│    ACELP    │              │ 3 x AMBE│         │
+│   │ message │              │   Decode    │─────────────▶│  Frames │         │
+│   │(35 bytes│              │  (software) │   DVSI HW    │(9 bytes │         │
+│   │  60 ms) │              │      ↓      │   Encode     │ 20 ms)  │         │
+│   └─────────┘              │  PCM 60 ms  │              └─────────┘         │
+│                            │  ↓ 3 x 20ms │                                  │
+│   ┌─────────┐              │      ↓      │              ┌─────────┐         │
+│   │  ACELP  │◀─────────────│    ACELP    │              │ 3 x AMBE│         │
+│   │ message │              │   Encode    │◀─────────────│  Frames │         │
+│   │(35 bytes│              │  (software) │   DVSI HW    │(9 bytes │         │
+│   │  60 ms) │              └─────────────┘   Decode     │ 20 ms)  │         │
+│   └─────────┘                                           └─────────┘         │
+│                                                                             │
+│   One Brew message = 2 ACELP frames (2 x 137 bits) = 60 ms = 3 AMBE frames  │
+│                                                                             │
+│                        USES DVSI HARDWARE CHANNELS                          │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Connecting a FlowStation Base Station
+
+Add a `[brew]` section to the FlowStation `config.toml`, pointing at your
+reflector:
+
+```toml
+[brew]
+host = "xlx.example.org"    # your reflector's hostname or IP
+port = 8443
+tls = false                 # xlxd serves plain ws://
+username = 123456700        # your station's ID
+password = "anything"       # not checked by xlxd
+```
+
+Restart FlowStation. The xlxd log shows the backhaul connecting, then each
+radio as it registers and joins a talk group:
+
+```
+[Brew] subscriber 2357263 registered from 203.0.113.10
+[Brew] 2357263 affiliated GSSI 4002 -> module B
+```
+
+Notes:
+
+- Point `host` at an address that reaches the reflector directly. A
+  Cloudflare-proxied hostname won't pass port 8443.
+- For an encrypted connection, put a TLS reverse proxy (e.g. Apache or nginx
+  with your existing certificate) in front of port 8443 and set `tls = true`.
+- Don't include 4001-4026 in FlowStation's `local_ssi_ranges`, or that traffic
+  stays inside the cell and never reaches the reflector.
+- There is no per-station access control yet: any FlowStation that can reach
+  port 8443 can connect. Restrict the port in your firewall if you need to.
+
+### Talk Groups on the TETRA Radio
+
+Program a talk group in the radio's codeplug for each module you want to use,
+with the GSSI from this table:
+
+| Module | GSSI | | Module | GSSI |
+|--------|------|-|--------|------|
+| A | 4001 | | N | 4014 |
+| B | 4002 | | O | 4015 |
+| C | 4003 | | P | 4016 |
+| D | 4004 | | Q | 4017 |
+| E | 4005 | | R | 4018 |
+| F | 4006 | | S | 4019 |
+| G | 4007 | | T | 4020 |
+| H | 4008 | | U | 4021 |
+| I | 4009 | | V | 4022 |
+| J | 4010 | | W | 4023 |
+| K | 4011 | | X | 4024 |
+| L | 4012 | | Y | 4025 |
+| M | 4013 | | Z | 4026 |
+
+Select the talk group on the radio and it affiliates to that module. Only
+modules enabled on your reflector carry traffic. GSSI 4002 and DMR talk group
+4002 land in the same room (module B), so TETRA and DMR users on that number
+hear each other.
+
+Use the radio user's DMR ID as the radio's ISSI. xlxd looks the ID up in the
+DMR ID database to get the callsign shown to D-Star/DMR users and on the
+dashboard (with suffix `TETR`). An ID that isn't in the database shows as the
+reflector's own callsign.
+
+When a D-Star or DMR user talks, the TETRA radio shows their DMR ID as the
+caller.
+
+### Transcoder Outputs
+
+AMBEd normally returns three output codecs per stream. For D-Star and
+DMR/YSF/NXDN sources, xlxd asks for **TETRA as a fourth output while at least
+one TETRA radio is connected**, so every mode, P25 included, hears the call.
+The TETRA encoder runs in software, so it doesn't use any DVSI hardware
+channels, and it is only switched on while TETRA radios are connected.
+
+### Building AMBEd with TETRA Support
+
+AMBEd decodes and encodes ACELP with
+[outerplane/tetra-codec](https://github.com/outerplane/tetra-codec). The
+codec is derived from the ETSI reference code, so it is not stored in this
+repository: `make` in `ambed/` runs `octetra/fetch-octetra.sh`, which clones a
+pinned commit and checks every file's MD5 before building. The build machine
+needs `git` and internet access the first time. Rebuild and deploy AMBEd
+along with xlxd, since the TETRA replies need a matching xlxd.
+
+### Dashboard
+
+dashboard2 has a **TETRA Peers** page listing connected radios (ISSI, IP and
+talk group). Enable it in `pgs/config.inc.php`:
+
+```php
+$PageOptions['TETRAPeerPage']['Show']        = true;
+$PageOptions['TETRAPeerPage']['ServiceUnit'] = 'xlxd.service';
+$PageOptions['TETRAPeerPage']['BrewPort']    = 8443;
+```
+
+Like the YSF/NXDN/P25 peer pages, it reads the systemd journal, so the web
+server user must be able to read it:
+
+```bash
+sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
+```
+
+### Source Files for TETRA Support
+
+- `src/cbrewprotocol.cpp/h` - Brew protocol: subscribers, talk groups, calls, voice
+- `src/cbrewwsserver.cpp/h` - WebSocket server and Digest login
+- `src/cbrewdefines.h` - Brew constants (port, message types)
+- `ambed/cacelpcodec.cpp/h` - ACELP codec wrapper
+- `ambed/octetra/fetch-octetra.sh` - fetches the TETRA codec at build time
+
+---
+
 ## Troubleshooting
 
 ### M17 clients cannot connect
@@ -949,7 +1138,7 @@ XLX (client)                           DCS (server)
 - If audio is poor, check ambed connectivity and DVSI hardware
 
 ### Transcoding not working
-- Verify AMBEd v1.4.0+ is running and connected
+- Verify AMBEd v1.5.0 from this repository is running and connected
 - Check console output for codec stream creation messages
 - Ensure Codec2 library initialized correctly in ambed
 
@@ -958,6 +1147,13 @@ XLX (client)                           DCS (server)
 - Check that outbound UDP to the P25 reflector port is not blocked
 - AMBEd v1.4.0+ is required for IMBE software vocoder support
 - Check ambed startup output for "Software vocoders : X IMBE (P25), X Codec2 (M17)"
+
+### TETRA (Brew) issues
+- FlowStation can't connect: check TCP 8443 is open, `tls = false`, and that `host` reaches the reflector directly (not through a Cloudflare-proxied name)
+- Radios don't appear on the TETRA Peers page: check the xlxd log for `[Brew] subscriber ... registered` and `affiliated GSSI ... -> module`
+- A GSSI shows `-> module -`: it is outside 4001-4026, so it doesn't map to a module
+- TETRA radio shows the caller but plays nothing from D-Star/DMR: check the AMBEd log for `ACELP software encoding enabled for stream` when the call starts. If it's missing, AMBEd is older than xlxd
+- TETRA talkers show as the reflector's callsign: the ISSI isn't in the DMR ID database
 
 ### REF peering issues
 - Verify the REF hostname and port are correct in xlxd.interlink (default port 20001)
@@ -1058,6 +1254,13 @@ GPL v3 - See LICENSE file for details.
 - **Jonathan Naylor (G4KLX)** - ircDDBGateway (https://github.com/g4klx/ircDDBGateway)
   - DCS protocol reference implementation
 
+### TETRA (Brew) Server
+- **Dave (M0UPM)** - Brew server implementation for XLX
+  - TETRA base stations connect to XLX directly over Brew
+  - TETRA ACELP transcoding in AMBEd, in both directions
+  - TETRA Peers dashboard page
+- **FlowStation** (https://github.com/razvanzeces/flowstation) - Brew client used as the protocol reference
+
 ### Voice Codecs
 
 #### Codec2 (M17 Voice Codec)
@@ -1070,12 +1273,19 @@ GPL v3 - See LICENSE file for details.
 - 88-bit frames (11 bytes) per 20ms voice frame
 - Used for P25 reflector peering support
 
+#### ACELP (TETRA Voice Codec)
+- **outerplane/tetra-codec** (https://github.com/outerplane/tetra-codec) - TETRA ACELP codec, based on the ETSI EN 300 395-2 reference code
+- Fetched at build time and not stored in this repository
+- 137-bit frames per 30 ms; Brew carries two per 60 ms message
+
 ### Reference Projects
 
 | Project | Author | Used For |
 |---------|--------|----------|
 | [Codec2](https://github.com/drowe67/codec2) | VK5DGR | M17 voice codec |
 | [OP25](https://github.com/osmocom/op25) | Osmocom | P25 IMBE voice codec |
+| [tetra-codec](https://github.com/outerplane/tetra-codec) | outerplane | TETRA ACELP voice codec |
+| [FlowStation](https://github.com/razvanzeces/flowstation) | razvanzeces | Brew protocol reference |
 
 ---
 

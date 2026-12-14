@@ -34,6 +34,7 @@ CPacketStream::CPacketStream()
     m_bClosing = false;
     m_bCodecPending = false;
     m_bHasPendingHeader = false;
+    m_bSawLastFrame = false;
     m_uiStreamId = 0;
     m_uiPacketCntr = 0;
     m_uiInputCodec = CODEC_NONE;
@@ -62,6 +63,7 @@ bool CPacketStream::Open(const CDvHeaderPacket &DvHeader, CClient *client)
         m_bCodecPending = true;
         m_uiStreamId = DvHeader.GetStreamId();
         m_uiPacketCntr = 0;
+        m_bSawLastFrame = false;
         m_DvHeader = DvHeader;
         // Mark the header as pending emission. AttachCodecStream() pushes a
         // fresh copy of m_DvHeader onto the base queue at the start of
@@ -203,6 +205,7 @@ void CPacketStream::Push(CPacket *Packet)
 {
     // update stream dependent packet data
     m_LastPacketTime.Now();
+    if ( Packet->IsLastPacket() ) { m_bSawLastFrame = true; }
     Packet->UpdatePids(m_uiPacketCntr);
     if (Packet->IsDvFrame()) { m_uiPacketCntr++; }
 

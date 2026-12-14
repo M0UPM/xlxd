@@ -36,6 +36,7 @@
 CController::CController()
 {
     m_bStopThread = false;
+    m_bClientsFull = false;
     m_pThread = NULL;
     m_Ip = CIp("127.0.0.1");
     m_uiLastStreamId = 0;
@@ -129,6 +130,7 @@ void CController::Task(void)
     uint8       CodecOut1;
     uint8       CodecOut2;
     uint8       CodecOut3;
+    uint8       CodecOut4;
     uint16      StreamId;
     CStream     *Stream;
 
@@ -136,16 +138,18 @@ void CController::Task(void)
     if ( m_Socket.Receive(&Buffer, &Ip, 20) != -1 )
     {
         // crack packet
-        if ( IsValidOpenstreamPacket(Buffer, &Callsign, &CodecIn, &CodecOut1, &CodecOut2, &CodecOut3) )
+        if ( IsValidOpenstreamPacket(Buffer, &Callsign, &CodecIn, &CodecOut1, &CodecOut2, &CodecOut3, &CodecOut4) )
         {
+            ClientSeen(Callsign, Ip);
             std::cout << "Stream Open from " << Callsign << " at " << Ip
                       << " CodecIn=" << (int)CodecIn
                       << " Out1=" << (int)CodecOut1
                       << " Out2=" << (int)CodecOut2
-                      << " Out3=" << (int)CodecOut3 << std::endl;
+                      << " Out3=" << (int)CodecOut3
+                      << " Out4=" << (int)CodecOut4 << std::endl;
 
             // try create the stream
-            Stream = OpenStream(Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3);
+            Stream = OpenStream(Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3, CodecOut4);
             
             // send back details
             if ( Stream != NULL )
@@ -167,7 +171,8 @@ void CController::Task(void)
         }
         else if ( IsValidKeepAlivePacket(Buffer, &Callsign) )
         {
-            //std::cout << "ping - " << Callsign << std::endl;
+            // note the server (logs "connected" the first time / after it was lost)
+            ClientSeen(Callsign, Ip);
             // pong back
             EncodeKeepAlivePacket(&Buffer);
             m_Socket.Send(Buffer, Ip);
@@ -175,6 +180,13 @@ void CController::Task(void)
     }
     
     
+    // servers that stopped sending keepalives (checked once a second)
+    if ( m_LastClientCheck.DurationSinceNow() >= 1.0 )
+    {
+        CheckClients();
+        m_LastClientCheck.Now();
+    }
+
     // HandleTimout/keepalive
     bool timeout;
     do
@@ -208,9 +220,72 @@ void CController::Task(void)
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
+// xlxd server tracking
+
+void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
+{
+    std::string cs((const char *)Callsign);
+    while ( !cs.empty() && (cs.back() == ' ' || cs.back() == '\0') ) cs.pop_back();
+    std::string key = cs + " at " + std::string((const char *)Ip);
+
+    auto it = m_Clients.find(key);
+    if ( it == m_Clients.end() )
+    {
+        // keep the list bounded: anyone can send a keepalive, so a flood of made-up
+        // callsigns / addresses must not grow memory or the journal without limit
+        if ( m_Clients.size() >= CLIENT_MAX )
+        {
+            // forget the server that has been lost the longest
+            auto old = m_Clients.end();
+            for ( auto c = m_Clients.begin(); c != m_Clients.end(); ++c )
+            {
+                if ( !c->second.Connected &&
+                     ((old == m_Clients.end()) || (c->second.LastSeen.DurationSinceNow() > old->second.LastSeen.DurationSinceNow())) )
+                {
+                    old = c;
+                }
+            }
+            if ( old == m_Clients.end() )
+            {
+                // all connected: ignore newcomers, and say so once until there is room again
+                if ( !m_bClientsFull )
+                {
+                    std::cout << "Server list full (" << CLIENT_MAX << " connected), ignoring " << key << std::endl;
+                    m_bClientsFull = true;
+                }
+                return;
+            }
+            m_Clients.erase(old);
+        }
+        m_bClientsFull = false;
+        std::cout << "Server " << key << " connected" << std::endl;
+        it = m_Clients.insert(std::make_pair(key, CClient())).first;
+    }
+    else if ( !it->second.Connected )
+    {
+        std::cout << "Server " << key << " reconnected" << std::endl;
+    }
+    it->second.Connected = true;
+    it->second.LastSeen.Now();
+}
+
+void CController::CheckClients(void)
+{
+    for ( auto &c : m_Clients )
+    {
+        if ( c.second.Connected && (c.second.LastSeen.DurationSinceNow() > CLIENT_KEEPALIVE_TIMEOUT) )
+        {
+            c.second.Connected = false;
+            std::cout << "Server " << c.first << " lost (no keepalive for "
+                      << CLIENT_KEEPALIVE_TIMEOUT << "s)" << std::endl;
+        }
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
 // streams management
 
-CStream *CController::OpenStream(const CCallsign &Callsign, const CIp &Ip, uint8 CodecIn, uint8 CodecOut1, uint8 CodecOut2, uint8 CodecOut3)
+CStream *CController::OpenStream(const CCallsign &Callsign, const CIp &Ip, uint8 CodecIn, uint8 CodecOut1, uint8 CodecOut2, uint8 CodecOut3, uint8 CodecOut4)
 {
     CStream *stream = NULL;
 
@@ -248,7 +323,7 @@ CStream *CController::OpenStream(const CCallsign &Callsign, const CIp &Ip, uint8
     }
 
     // create a new stream
-    stream = new CStream(m_uiLastStreamId, Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3);
+    stream = new CStream(m_uiLastStreamId, Callsign, Ip, CodecIn, CodecOut1, CodecOut2, CodecOut3, CodecOut4);
     if ( stream->Init(g_Config.GetListenPort()+m_uiLastStreamId) )
     {
         std::cout << "Opened stream " << m_uiLastStreamId << std::endl;
@@ -334,13 +409,28 @@ bool CController::IsValidKeepAlivePacket(const CBuffer &Buffer, CCallsign *Calls
     return valid;
 }
 
-bool CController::IsValidOpenstreamPacket(const CBuffer &Buffer, CCallsign *Callsign, uint8 *CodecIn, uint8 *CodecOut1, uint8 *CodecOut2, uint8 *CodecOut3)
+bool CController::IsValidOpenstreamPacket(const CBuffer &Buffer, CCallsign *Callsign, uint8 *CodecIn, uint8 *CodecOut1, uint8 *CodecOut2, uint8 *CodecOut3, uint8 *CodecOut4)
 {
     uint8 tag[] = { 'A','M','B','E','D','O','S' };
 
     bool valid = false;
+    *CodecOut4 = CODEC_NONE;    // only the 20-byte format has a fourth output
+    // 4 output codecs format: 20 bytes. The fourth is TETRA (ACELP), asked
+    // for on a D-Star/DMR input alongside P25 while a TETRA radio is connected.
+    if ( (Buffer.size() == 20) && (Buffer.Compare(tag, sizeof(tag)) == 0) )
+    {
+        Callsign->SetCallsign(&(Buffer.data()[7]), 8);
+        *CodecIn = Buffer.data()[15];
+        *CodecOut1 = Buffer.data()[16];
+        *CodecOut2 = Buffer.data()[17];
+        *CodecOut3 = Buffer.data()[18];
+        *CodecOut4 = Buffer.data()[19];
+
+        valid = Callsign->IsValid() && IsValidCodecIn(*CodecIn) && IsValidCodecOut(*CodecOut1) &&
+                IsValidCodecOut(*CodecOut2) && IsValidCodecOut(*CodecOut3) && (*CodecOut4 == CODEC_ACELP);
+    }
     // New format: 19 bytes with 3 output codecs
-    if ( (Buffer.size() == 19) && (Buffer.Compare(tag, sizeof(tag)) == 0) )
+    else if ( (Buffer.size() == 19) && (Buffer.Compare(tag, sizeof(tag)) == 0) )
     {
         // get callsign here
         Callsign->SetCallsign(&(Buffer.data()[7]), 8);
@@ -438,11 +528,11 @@ void CController::EncodeNoStreamAvailablePacket(CBuffer *Buffer)
 
 bool CController::IsValidCodecIn(uint8 codec)
 {
-    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE));
+    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE) || (codec == CODEC_ACELP));
 }
 
 bool CController::IsValidCodecOut(uint8 codec)
 {
-    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE));
+    return ((codec == CODEC_AMBEPLUS) || (codec == CODEC_AMBE2PLUS) || (codec == CODEC_CODEC2) || (codec == CODEC_IMBE) || (codec == CODEC_ACELP));
 }
 

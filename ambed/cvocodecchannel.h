@@ -38,6 +38,7 @@
 #include "cvoicepacket.h"
 #include "codec2/codec2.h"
 #include "imbe/imbe_vocoder.h"
+#include "cacelpcodec.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // PID FIFO desync-recovery constants
@@ -165,6 +166,14 @@ public:
     bool GetImbeData(uint8 *imbe);
     bool IsImbeEnabled(void) const          { return m_bImbeEnabled; }
 
+    // TETRA ACELP queue (software-encoded). One entry per input 20 ms frame:
+    // every 3rd carries a 60 ms TETRA message (2 x 137-bit frames, 35 bytes),
+    // the other two are empty so outputs stay 1:1 with the AMBE frames.
+    void EnableAcelp(bool bEnable);
+    bool HasAcelpData(void);
+    bool GetAcelpData(uint8 *out);           // ACELP_OUT_BYTES: [valid][35 bytes]
+    bool IsAcelpEnabled(void) const         { return m_bAcelpEnabled; }
+
     // operators
     //virtual bool operator ==(const CVocodecChannel &) const   { return false; }
     
@@ -260,6 +269,21 @@ protected:
     std::queue<std::vector<int16_t>> m_ImbePcmQueue;  // PCM samples waiting to be encoded
     static void ImbeEncoderThread(CVocodecChannel *pChannel);
     void ImbeEncoderTask(void);
+
+    // TETRA ACELP encoding (software): 3 x 160 PCM -> 2 x 240 -> 35 packed bytes
+    std::atomic<bool>   m_bAcelpEnabled;
+    CAcelpCodec         *m_pAcelp;
+    std::mutex          m_AcelpMutex;
+    std::queue<std::vector<uint8>> m_AcelpQueue;       // empty or 35 bytes per frame
+    std::thread         *m_pAcelpThread;
+    std::atomic<bool>   m_bAcelpStopThread;
+    std::mutex          m_AcelpPcmMutex;
+    std::condition_variable m_AcelpPcmCondition;
+    std::queue<std::vector<int16_t>> m_AcelpPcmQueue;
+    int16_t             m_AcelpAccum[3 * 160];          // encoder thread only
+    int                 m_nAcelpAccum;
+    static void AcelpEncoderThread(CVocodecChannel *pChannel);
+    void AcelpEncoderTask(void);
 
 private:
 };

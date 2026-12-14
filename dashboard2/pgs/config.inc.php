@@ -101,6 +101,12 @@ $PageOptions['P25PeerPage']['Show']        = false;                    // Enable
 $PageOptions['P25PeerPage']['ServiceUnit'] = 'P25Reflector.service';  // systemd unit name to query via journalctl
 $PageOptions['P25PeerPage']['PageTitle']   = 'P25 Peers';
 
+$PageOptions['TETRAPeerPage'] = array();
+$PageOptions['TETRAPeerPage']['Show']        = false;                   // Enable/disable the TETRA (Brew) Peers page
+$PageOptions['TETRAPeerPage']['ServiceUnit'] = 'xlxd.service';         // Brew server runs inside xlxd; parse its journal
+$PageOptions['TETRAPeerPage']['BrewPort']    = 8443;                   // Brew WebSocket port (xlxd default 8443)
+$PageOptions['TETRAPeerPage']['PageTitle']   = 'TETRA Peers';
+
 
 /*
   include an extra config file for people who dont like to mess with shipped config.ing.php

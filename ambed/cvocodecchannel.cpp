@@ -52,6 +52,13 @@ CVocodecChannel::CVocodecChannel(CVocodecInterface *InterfaceIn, int iChIn, CVoc
     m_pImbeThread = NULL;
     m_bImbeStopThread = false;
 
+    // TETRA ACELP encoder starts disabled, enabled per-stream as needed
+    m_bAcelpEnabled = false;
+    m_pAcelp = NULL;
+    m_pAcelpThread = NULL;
+    m_bAcelpStopThread = false;
+    m_nAcelpAccum = 0;
+
     // PID FIFO desync drop counters — reset by PurgeAllQueues at
     // every Open/Close so each stream gets a fresh accounting epoch.
     m_PidFifoOrphanDrops = 0;
@@ -83,6 +90,16 @@ CVocodecChannel::~CVocodecChannel()
         m_pImbeThread = NULL;
     }
 
+    // Stop ACELP encoder thread
+    if (m_pAcelpThread != NULL)
+    {
+        m_bAcelpStopThread = true;
+        m_AcelpPcmCondition.notify_all();
+        m_pAcelpThread->join();
+        delete m_pAcelpThread;
+        m_pAcelpThread = NULL;
+    }
+
     PurgeAllQueues();
     delete m_signalProcessor;
     if (m_pCodec2 != NULL)
@@ -94,6 +111,11 @@ CVocodecChannel::~CVocodecChannel()
     {
         delete m_pImbe;
         m_pImbe = NULL;
+    }
+    if (m_pAcelp != NULL)
+    {
+        delete m_pAcelp;
+        m_pAcelp = NULL;
     }
 }
 
@@ -202,6 +224,21 @@ void CVocodecChannel::ProcessSignal(CVoicePacket& voicePacket)
         m_ImbePcmCondition.notify_one();
     }
 
+    // TETRA ACELP encoding runs in a separate thread, like Codec2 and IMBE.
+    if (m_bAcelpEnabled && m_pAcelpThread != NULL && voiceSize >= 320)  // 160 samples * 2 bytes
+    {
+        std::vector<int16_t> audio = OutputPcm(CODEC_ACELP, rawVoice);
+        {
+            std::lock_guard<std::mutex> lock(m_AcelpPcmMutex);
+            if ( m_AcelpPcmQueue.size() >= SOFTWARE_QUEUE_MAX_DEPTH )
+            {
+                m_AcelpPcmQueue.pop();
+            }
+            m_AcelpPcmQueue.push(audio);
+        }
+        m_AcelpPcmCondition.notify_one();
+    }
+
     // The software encoders above have their copies, the packet goes on to the hardware encoder
     m_signalProcessor->ProcessOutput(GetCodecOut(), rawVoice, voiceSize);
 }
@@ -306,6 +343,151 @@ bool CVocodecChannel::GetCodec2Data(uint8 *codec2)
     ::memcpy(codec2, data.data(), 8);
     m_Codec2Queue.pop();
     return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// TETRA ACELP encoding (software)
+//
+// TETRA carries 60 ms per Brew message (2 x 30 ms ACELP frames), AMBE carries
+// 20 ms per frame. The encoder collects 3 decoded 20 ms frames (480 samples),
+// encodes them as 2 x 240-sample ACELP frames and packs the two 137-bit
+// results MSB-first into 35 bytes (frame A bits 0..136, frame B 137..273),
+// the layout the Brew/STE wire and the decoder in TaskAcelpInput use. One
+// queue entry is produced per input frame so the stream's response stays 1:1
+// with the hardware AMBE frames: empty for 2 frames, 35 bytes on the 3rd.
+
+void CVocodecChannel::EnableAcelp(bool bEnable)
+{
+    if (bEnable && !m_bAcelpEnabled)
+    {
+        if (m_pAcelp == NULL)
+        {
+            m_pAcelp = new CAcelpCodec();
+            m_pAcelp->InitEncoder();
+        }
+        m_nAcelpAccum = 0;
+
+        m_bAcelpStopThread = false;
+        m_pAcelpThread = new std::thread(AcelpEncoderThread, this);
+
+        m_bAcelpEnabled = true;
+        std::cout << "ACELP (TETRA) async encoding enabled for channel" << std::endl;
+    }
+    else if (!bEnable && m_bAcelpEnabled)
+    {
+        m_bAcelpEnabled = false;
+
+        if (m_pAcelpThread != NULL)
+        {
+            m_bAcelpStopThread = true;
+            m_AcelpPcmCondition.notify_all();
+            m_pAcelpThread->join();
+            delete m_pAcelpThread;
+            m_pAcelpThread = NULL;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(m_AcelpMutex);
+            while (!m_AcelpQueue.empty()) m_AcelpQueue.pop();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_AcelpPcmMutex);
+            while (!m_AcelpPcmQueue.empty()) m_AcelpPcmQueue.pop();
+        }
+        // a fresh encoder per stream: ACELP state must not carry over
+        if (m_pAcelp != NULL)
+        {
+            delete m_pAcelp;
+            m_pAcelp = NULL;
+        }
+        std::cout << "ACELP (TETRA) encoding disabled for channel" << std::endl;
+    }
+}
+
+bool CVocodecChannel::HasAcelpData(void)
+{
+    std::lock_guard<std::mutex> lock(m_AcelpMutex);
+    return !m_AcelpQueue.empty();
+}
+
+bool CVocodecChannel::GetAcelpData(uint8 *out)
+{
+    ::memset(out, 0, ACELP_OUT_BYTES);
+    std::lock_guard<std::mutex> lock(m_AcelpMutex);
+    if (m_AcelpQueue.empty())
+    {
+        return false;
+    }
+    std::vector<uint8> &data = m_AcelpQueue.front();
+    if (data.size() == ACELP_PACKED_BYTES)
+    {
+        out[0] = 1;
+        ::memcpy(out + 1, data.data(), ACELP_PACKED_BYTES);
+    }
+    m_AcelpQueue.pop();
+    return true;
+}
+
+void CVocodecChannel::AcelpEncoderThread(CVocodecChannel *pChannel)
+{
+    while (true)
+    {
+        pChannel->AcelpEncoderTask();
+
+        std::lock_guard<std::mutex> lock(pChannel->m_AcelpPcmMutex);
+        if (pChannel->m_bAcelpStopThread && pChannel->m_AcelpPcmQueue.empty())
+            break;
+    }
+}
+
+void CVocodecChannel::AcelpEncoderTask(void)
+{
+    std::vector<int16_t> pcmData;
+    {
+        std::unique_lock<std::mutex> lock(m_AcelpPcmMutex);
+        m_AcelpPcmCondition.wait(lock, [this] {
+            return !m_AcelpPcmQueue.empty() || m_bAcelpStopThread;
+        });
+        if (!m_AcelpPcmQueue.empty())
+        {
+            pcmData = m_AcelpPcmQueue.front();
+            m_AcelpPcmQueue.pop();
+        }
+        else
+        {
+            return;     // stop requested and nothing left
+        }
+    }
+
+    std::vector<uint8> out;     // empty = no TETRA message on this frame
+    if (pcmData.size() >= 160 && m_pAcelp != NULL)
+    {
+        ::memcpy(&m_AcelpAccum[m_nAcelpAccum], pcmData.data(), 160 * sizeof(int16_t));
+        m_nAcelpAccum += 160;
+        if (m_nAcelpAccum >= 3 * 160)
+        {
+            uint8_t codedA[ACELP_CODED_BYTES], codedB[ACELP_CODED_BYTES];
+            m_pAcelp->EncodeCoded(&m_AcelpAccum[0],               codedA);
+            m_pAcelp->EncodeCoded(&m_AcelpAccum[ACELP_PCM_FRAME], codedB);
+            out.assign(ACELP_PACKED_BYTES, 0);
+            for (int i = 0; i < 137; i++)
+            {
+                if ((codedA[i >> 3] >> (7 - (i & 7))) & 1)
+                    out[i >> 3] |= (uint8)(0x80 >> (i & 7));
+                const int j = 137 + i;
+                if ((codedB[i >> 3] >> (7 - (i & 7))) & 1)
+                    out[j >> 3] |= (uint8)(0x80 >> (j & 7));
+            }
+            m_nAcelpAccum = 0;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(m_AcelpMutex);
+    if (m_AcelpQueue.size() >= SOFTWARE_QUEUE_MAX_DEPTH)
+    {
+        m_AcelpQueue.pop();
+    }
+    m_AcelpQueue.push(out);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -548,6 +730,22 @@ void CVocodecChannel::PurgeAllQueues(void)
         while (!m_ImbePcmQueue.empty())
         {
             m_ImbePcmQueue.pop();
+        }
+    }
+
+    // Clear ACELP queues
+    {
+        std::lock_guard<std::mutex> lock(m_AcelpMutex);
+        while (!m_AcelpQueue.empty())
+        {
+            m_AcelpQueue.pop();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_AcelpPcmMutex);
+        while (!m_AcelpPcmQueue.empty())
+        {
+            m_AcelpPcmQueue.pop();
         }
     }
 

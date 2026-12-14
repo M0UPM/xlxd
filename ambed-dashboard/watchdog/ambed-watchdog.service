@@ -1,0 +1,22 @@
+[Unit]
+Description=Watchdog for ambed.service (restarts it when hung or without vocoders)
+After=ambed.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ambed-watchdog check
+# runs as root: it resets USB devices, unloads ftdi_sio and restarts ambed.
+# A check that hangs is killed, so it can't block the checks after it.
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077

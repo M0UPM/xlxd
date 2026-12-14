@@ -76,6 +76,23 @@ public:
     
     // set
     void UpdatePids(uint32);
+    // Reset all derived per-mode packet ids to "unset" (0xFF) so a subsequent
+    // UpdatePids() recomputes them. Used by the ACELP 3-slot fan-out: the copied
+    // frames must get their OWN sequential DMR/DStar/YSF positions, not the
+    // source frame's, or the DMR superframe (A-F) / triplet breaks and the
+    // receiving hotspot drops the call.
+    void ResetPids(void)
+    {
+        m_uiDstarPacketId  = 0xFF;
+        m_uiDmrPacketId    = 0xFF;
+        m_uiDmrPacketSubid = 0xFF;
+        m_uiYsfPacketId    = 0xFF;
+        m_uiYsfPacketSubId = 0xFF;
+        m_uiYsfPacketFrameId = 0xFF;
+        m_uiImrsPacketId     = 0xFF;
+        m_uiImrsPacketFrameId = 0xFFFF;
+        m_uiImrsPacketSubId  = 0xFF;
+    }
     void SetStreamId(uint16 uiId)                   { m_uiStreamId = uiId; }
     void SetModuleId(uint8 uiId)                    { m_uiModuleId = uiId; }
     void SetLocalOrigin(void)                       { m_uiOriginId = ORIGIN_LOCAL; }

@@ -1,0 +1,42 @@
+[Unit]
+Description=AMBEd dashboard (web view of ambed.service)
+After=network-online.target ambed.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ambed-dash
+Group=ambed-dash
+# journal: read ambed's log; video: read the Pi's throttling flags (vcgencmd)
+SupplementaryGroups=systemd-journal video
+EnvironmentFile=-/etc/default/ambed-dashboard
+ExecStart=/usr/bin/python3 -I /opt/ambed-dashboard/ambed_dashboard.py
+Restart=always
+RestartSec=5
+
+# sandbox: read-only system, no privileges, no access to homes, /tmp is private
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+# a runaway process can't take the Pi down with it
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

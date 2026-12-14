@@ -114,6 +114,10 @@ public:
     const CDvHeaderPacket &GetDvHeader(void) const  { return m_DvHeader; }
     uint32          GetPacketCount(void) const      { return m_uiPacketCntr; }
     uint8           GetInputCodec(void) const       { return m_uiInputCodec; }
+    // true once a last frame (end of call) has entered this stream; lets
+    // CReflector::CloseStream add one for sources that stopped without it
+    bool            SawLastFrame(void) const        { return m_bSawLastFrame; }
+    void            SetSawLastFrame(void)           { m_bSawLastFrame = true; }
 
 protected:
     // data
@@ -137,6 +141,7 @@ protected:
     CClient             *m_OwnerClient;
     CIp                 m_CachedOwnerIp;
     std::atomic<bool>   m_bHasCachedOwnerIp;
+    std::atomic<bool>   m_bSawLastFrame;
     CTimePoint          m_LastPacketTime;
     CDvHeaderPacket     m_DvHeader;
     CCodecStream        *m_CodecStream;

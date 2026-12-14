@@ -34,6 +34,7 @@
 #include "csignalprocessor.h"
 #include "codec2/codec2.h"
 #include "imbe/imbe_vocoder.h"
+#include "cacelpcodec.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // class
@@ -43,7 +44,7 @@ class CStream
 public:
     // constructors
     CStream();
-    CStream(uint16, const CCallsign &, const CIp &, uint8, uint8, uint8, uint8);
+    CStream(uint16, const CCallsign &, const CIp &, uint8, uint8, uint8, uint8, uint8 = CODEC_NONE);
 
     // destructor
     virtual ~CStream();
@@ -60,6 +61,9 @@ public:
     uint8   GetCodecOut1(void) const    { return m_uiCodecOut1; }
     uint8   GetCodecOut2(void) const    { return m_uiCodecOut2; }
     uint8   GetCodecOut3(void) const    { return m_uiCodecOut3; }
+    uint8   GetCodecOut4(void) const    { return m_uiCodecOut4; }
+    // TETRA (ACELP) is wanted as the third output, or as a fourth beside P25
+    bool    WantsAcelp(void) const      { return (m_uiCodecOut3 == CODEC_ACELP) || (m_uiCodecOut4 == CODEC_ACELP); }
 
     // activity timer
     bool    IsActive(void) const        { return m_LastActivity.DurationSinceNow() <= m_iActivityTimeout; }
@@ -70,6 +74,9 @@ public:
 
 protected:
     // packet decoding helpers
+    // only the xlxd server that opened this stream may send audio to it (same address;
+    // the source port may differ from the control port)
+    bool IsFromClient(CIp &Ip)          { return Ip.GetSockAddr()->sin_addr.s_addr == m_Ip.GetSockAddr()->sin_addr.s_addr; }
     bool IsValidDvFramePacket(const CBuffer &, uint8 *, uint8 *);
     bool IsValidCodec2FramePacket(const CBuffer &, uint8 *, uint8 *);
     bool IsValidImbeFramePacket(const CBuffer &, uint8 *, uint8 *);
@@ -82,6 +89,8 @@ protected:
 
     // IMBE input handling
     void TaskImbeInput(void);
+    void TaskAcelpInput(void);
+    bool IsValidAcelpFramePacket(const CBuffer &, uint8 *, uint8 *);
 
     // Codec2 and IMBE input: PCM to the hardware encoders
     void PushEncoderPcm(CVocodecChannel *, uint8 uiCodecOut, const uint8 *pcmBytes);
@@ -95,6 +104,7 @@ protected:
     uint8           m_uiCodecOut1;
     uint8           m_uiCodecOut2;
     uint8           m_uiCodecOut3;
+    uint8           m_uiCodecOut4;
     CVocodecChannel *m_VocodecChannel;
 
     // Codec2 input mode: two encoder channels + decoder + signal processors + IMBE encoder
@@ -109,6 +119,13 @@ protected:
     imbe_vocoder    *m_pImbeDecoder;     // Software IMBE decoder
     CCodec2         *m_pCodec2Encoder;   // Software Codec2 encoder for IMBE input
     std::queue<std::vector<uint8>> m_Codec2Queue;  // Queue for Codec2 data in IMBE input mode
+
+    // ACELP (TETRA/Brew) input mode: software ACELP decoder -> PCM -> hardware AMBE.
+    // ETSI codec frames are 240 samples (30ms); the encoder path works in 160-sample
+    // (20ms) units, so decoded PCM is buffered and re-emitted in 160-sample chunks.
+    CAcelpCodec     *m_pAcelpDecoder;              // Software ACELP (ETSI) decoder
+    int16_t          m_AcelpReframe[480];          // reframing buffer (<=2 ETSI frames)
+    int              m_nAcelpReframe;              // samples currently buffered
 
     // Atomic counters for software queue sizes (for thread-safe drain checks in Close())
     std::atomic<int> m_nImbeQueueSize;
