@@ -1018,6 +1018,9 @@ D-Star, DMR, YSF, NXDN and P25 users on the reflector's modules.
 > network. Point each base station at either this reflector or TetraPack, and
 > don't run a bridge between them.
 
+Brew is the TetraPack team's protocol, and this server is built on their
+work. Credit and thanks to the TetraPack team for Brew.
+
 ### How It Works
 
 - xlxd listens for Brew connections on **TCP 8443** (plain WebSocket, `ws://`).
@@ -1315,6 +1318,7 @@ GPL v3 - See LICENSE file for details.
   - TETRA base stations connect to XLX directly over Brew
   - TETRA ACELP transcoding in AMBEd, in both directions
   - TETRA Peers dashboard page
+- **TetraPack team** - the Brew protocol this server implements
 - **FlowStation** (https://github.com/razvanzeces/flowstation) - Brew client used as the protocol reference
 
 ### Voice Codecs
