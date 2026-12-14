@@ -4,6 +4,7 @@
 //
 //  Created by Jean-Luc Deltombe (LX3JL) on 31/10/2015.
 //  Copyright © 2015 Jean-Luc Deltombe (LX3JL). All rights reserved.
+//  Copyright 2026 Andy Taylor (MW0MWZ)
 //
 // ----------------------------------------------------------------------------
 //    This file is part of xlxd.
@@ -110,22 +111,24 @@ void CClient::WriteXml(std::ofstream &xmlFile)
     xmlFile << "</NODE>" << std::endl;
 }
 
-void CClient::GetJsonObject(char *Buffer)
+void CClient::GetJsonObject(char *sz, size_t size)
 {
-    char sz[512];
     char mbstr[100];
     char cs[16];
 
-    if (std::strftime(mbstr, sizeof(mbstr), "%A %c", std::localtime(&m_LastHeardTime)))
+    sz[0] = 0;
+    struct tm tmv;
+    if ((::localtime_r(&m_LastHeardTime, &tmv) != NULL) && std::strftime(mbstr, sizeof(mbstr), "%A %c", &tmv))
     {
         m_Callsign.GetCallsignString(cs);
+        CCallsign::JsonSafe(cs);
+        CCallsign::JsonSafe(mbstr);
 
-        ::sprintf(sz, "{\"callsign\":\"%s\",\"module\":\"%c\",\"linkedto\":\"%c\",\"time\":\"%s\"}",
+        ::snprintf(sz, size, "{\"callsign\":\"%s\",\"module\":\"%c\",\"linkedto\":\"%c\",\"time\":\"%s\"}",
                   cs,
-                  m_Callsign.GetModule(),
-                  m_ReflectorModule,
+                  CCallsign::JsonSafe(m_Callsign.GetModule()),
+                  CCallsign::JsonSafe(m_ReflectorModule),
                   mbstr);
-        ::strcat(Buffer, sz);
     }
 }
 

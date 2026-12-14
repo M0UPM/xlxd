@@ -4,6 +4,7 @@
 //
 //  Created by Jean-Luc Deltombe (LX3JL) on 31/10/2015.
 //  Copyright © 2015 Jean-Luc Deltombe (LX3JL). All rights reserved.
+//  Copyright 2026 Andy Taylor (MW0MWZ)
 //
 // ----------------------------------------------------------------------------
 //    This file is part of xlxd.
@@ -25,6 +26,7 @@
 #include "main.h"
 #include "cconfig.h"
 #include <string.h>
+#include <chrono>
 #include "creflector.h"
 #include "cgatekeeper.h"
 #include "cdmriddirfile.h"
@@ -43,6 +45,7 @@ CReflector::CReflector()
     m_bStopThreads = false;
     m_XmlReportThread = NULL;
     m_JsonReportThread = NULL;
+    m_bJsonRunning = false;
     for ( int i = 0; i < NB_OF_MODULES; i++ )
     {
         m_RouterThreads[i] = NULL;
@@ -61,6 +64,7 @@ CReflector::CReflector(const CCallsign &callsign)
     m_bStopThreads = false;
     m_XmlReportThread = NULL;
     m_JsonReportThread = NULL;
+    m_bJsonRunning = false;
     for ( int i = 0; i < NB_OF_MODULES; i++ )
     {
         m_RouterThreads[i] = NULL;
@@ -136,7 +140,17 @@ bool CReflector::Start(void)
         // start the reporting threads
         m_XmlReportThread = new std::thread(CReflector::XmlReportThread, this);
 #ifdef JSON_MONITOR
-        m_JsonReportThread = new std::thread(CReflector::JsonReportThread, this);
+        // the UDP JSON monitor feed is off unless it is enabled and a key is set,
+        // so when it is off nothing listens on the port at all
+        if ( g_Config.IsJsonEnabled() && !g_Config.GetJsonApiKey().empty() )
+        {
+            m_bJsonRunning = true;
+            m_JsonReportThread = new std::thread(CReflector::JsonReportThread, this);
+        }
+        else
+        {
+            std::cout << "JSON monitor feed disabled (needs JSON ENABLE=1 and an APIKEY)" << std::endl;
+        }
 #endif
     }
     else
@@ -160,6 +174,7 @@ void CReflector::Stop(void)
         delete m_XmlReportThread;
         m_XmlReportThread = NULL;
     }
+    m_bJsonRunning = false;
     if ( m_JsonReportThread != NULL )
     {
         m_JsonReportThread->join();
@@ -907,18 +922,70 @@ void CReflector::XmlReportThread(CReflector *This)
     }
 }
 
+// constant-time equality of two byte strings: the loop always scans the whole
+// configured key, so a wrong guess leaks nothing about how much of it matched
+static bool JsonKeyMatches(const uint8 *cand, size_t clen, const std::string &key)
+{
+    size_t n = key.size();
+    uint8 diff = (uint8)((clen == n) ? 0 : 1);
+    for ( size_t i = 0; i < n; i++ )
+    {
+        uint8 c = (i < clen) ? cand[i] : (uint8)0;
+        diff |= (uint8)(c ^ (uint8)key[i]);
+    }
+    return diff == 0;
+}
+
+// true if what follows the verb (at offset off) is the key. Trailing whitespace
+// and control bytes are ignored; anything longer than the longest allowed key is
+// rejected before the compare, which itself never reads past the datagram.
+static bool JsonAuthed(const CBuffer &Buffer, size_t off, const std::string &key)
+{
+    if ( Buffer.size() < off )
+    {
+        return false;
+    }
+    const uint8 *cand = Buffer.data() + off;
+    size_t clen = Buffer.size() - off;
+    while ( (clen > 0) && (cand[clen - 1] <= ' ') )
+    {
+        clen--;
+    }
+    return (clen <= (size_t)JSON_APIKEY_MAX) && JsonKeyMatches(cand, clen, key);
+}
+
+// seconds on a clock that never steps, so a change of system time can neither
+// drop a session early nor keep one alive
+static long long JsonNow(void)
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// at most one "rejected" log line per this many seconds, however many arrive
+#define JSON_REJECT_LOG_PERIOD  60
+
 void CReflector::JsonReportThread(CReflector *This)
 {
-    CUdpSocket Socket;
-    CBuffer    Buffer;
-    CIp        Ip;
-    bool       bOn;
+    CUdpSocket  Socket;
+    CBuffer     Buffer;
+    CIp         Ip;             // source of the datagram just received
+    CIp         ClientIp;       // the authenticated subscriber; updates go only here
+    bool        bOn;
+    long long   LastSeen = 0;   // when the subscriber was last heard from
+    long long   LastRejectLog = JsonNow() - JSON_REJECT_LOG_PERIOD;
+    unsigned long nRejectsUnlogged = 0;
 
     // init variable
     bOn = false;
 
-    // create listening socket
-    if ( Socket.Open(g_Config.GetPort("JSON_PORT")) )
+    // the key a monitor must present; fixed for the life of the thread, and
+    // never empty here because Start() only launches this thread when it is set
+    const std::string apikey = g_Config.GetJsonApiKey();
+
+    // create listening socket, bound to the configured IP (loopback by default)
+    CIp BindIp(g_Config.GetJsonBindIp());
+    if ( Socket.Open(g_Config.GetPort("JSON_PORT"), BindIp) )
     {
         // and loop
         while ( !This->m_bStopThreads )
@@ -926,28 +993,75 @@ void CReflector::JsonReportThread(CReflector *This)
             // any command ?
             if ( Socket.Receive(&Buffer, &Ip, 50) != -1 )
             {
-                // check verb
-                if ( Buffer.Compare((uint8 *)"hello", 5) == 0 )
+                // Verbs, all authenticated: "hello <key>" subscribes and dumps
+                // the tables, "ping <key>" is the keepalive that refreshes the
+                // session without re-dumping, "bye <key>" ends it. A wrong or missing
+                // key gets no reply at all, so the feed cannot be fuzzed for it.
+                if ( (Buffer.size() >= 6) && (Buffer.Compare((uint8 *)"hello ", 6) == 0) )
                 {
-                    std::cout << "Monitor socket connected with " << Ip << std::endl;
+                    if ( JsonAuthed(Buffer, 6, apikey) )
+                    {
+                        std::cout << "Monitor socket connected with " << Ip << std::endl;
 
-                    // connected
-                    bOn = true;
+                        // bind the session to this client; updates go only here
+                        ClientIp = Ip;
+                        bOn = true;
+                        LastSeen = JsonNow();
 
-                    // announce ourselves
-                    This->SendJsonReflectorObject(Socket, Ip);
+                        // announce ourselves
+                        This->SendJsonReflectorObject(Socket, ClientIp);
 
-					// dump tables
-					This->SendJsonNodesObject(Socket, Ip);
-					This->SendJsonStationsObject(Socket, Ip);
+                        // dump tables
+                        This->SendJsonNodesObject(Socket, ClientIp);
+                        This->SendJsonStationsObject(Socket, ClientIp);
+                    }
+                    else
+                    {
+                        // silent on the wire; logged locally without the attempt,
+                        // and rate limited so a flood cannot fill the log
+                        if ( (JsonNow() - LastRejectLog) >= JSON_REJECT_LOG_PERIOD )
+                        {
+                            std::cout << "Monitor socket rejected (bad key) from " << Ip;
+                            if ( nRejectsUnlogged > 0 )
+                            {
+                                std::cout << ", and " << nRejectsUnlogged << " more since the last report";
+                            }
+                            std::cout << std::endl;
+                            LastRejectLog = JsonNow();
+                            nRejectsUnlogged = 0;
+                        }
+                        else
+                        {
+                            nRejectsUnlogged++;
+                        }
+                    }
                 }
-                else if ( Buffer.Compare((uint8 *)"bye", 3) == 0 )
+                else if ( (Buffer.size() >= 5) && (Buffer.Compare((uint8 *)"ping ", 5) == 0) )
                 {
-                    std::cout << "Monitor socket disconnected" << std::endl;
-
-                    // diconnected
-                    bOn = false;
+                    // keepalive: only the active subscriber, from the same
+                    // address, with the right key, may refresh its session
+                    if ( bOn && (Ip == ClientIp) && JsonAuthed(Buffer, 5, apikey) )
+                    {
+                        LastSeen = JsonNow();
+                    }
                 }
+                else if ( (Buffer.size() >= 4) && (Buffer.Compare((uint8 *)"bye ", 4) == 0) )
+                {
+                    // only the active subscriber, from the same address,
+                    // with the right key, can end its session
+                    if ( bOn && (Ip == ClientIp) && JsonAuthed(Buffer, 4, apikey) )
+                    {
+                        std::cout << "Monitor socket disconnected" << std::endl;
+                        bOn = false;
+                    }
+                }
+            }
+
+            // drop a subscriber that has gone quiet; it must re-send "hello"
+            if ( bOn && ((JsonNow() - LastSeen) >= JSON_SESSION_TIMEOUT) )
+            {
+                std::cout << "Monitor socket timed out" << std::endl;
+                bOn = false;
             }
 
             // any notifications ?
@@ -969,25 +1083,26 @@ void CReflector::JsonReportThread(CReflector *This)
                     case NOTIFICATION_CLIENTS:
                     case NOTIFICATION_PEERS:
                         //std::cout << "Monitor updating nodes table" << std::endl;
-                        This->SendJsonNodesObject(Socket, Ip);
+                        This->SendJsonNodesObject(Socket, ClientIp);
                         break;
                     case NOTIFICATION_USERS:
                         //std::cout << "Monitor updating stations table" << std::endl;
-                        This->SendJsonStationsObject(Socket, Ip);
+                        This->SendJsonStationsObject(Socket, ClientIp);
                         break;
                     case NOTIFICATION_STREAM_OPEN:
                         //std::cout << "Monitor notify station " << notification.GetCallsign() << "going ON air" << std::endl;
-                        This->SendJsonStationsObject(Socket, Ip);
-                        This->SendJsonOnairObject(Socket, Ip, notification.GetCallsign());
+                        This->SendJsonStationsObject(Socket, ClientIp);
+                        This->SendJsonOnairObject(Socket, ClientIp, notification.GetCallsign());
                         break;
                     case NOTIFICATION_STREAM_CLOSE:
                         //std::cout << "Monitor notify station " << notification.GetCallsign() << "going OFF air" << std::endl;
-                        This->SendJsonOffairObject(Socket, Ip, notification.GetCallsign());
+                        This->SendJsonOffairObject(Socket, ClientIp, notification.GetCallsign());
                         break;
                    case NOTIFICATION_NONE:
                     default:
-                        // nothing to do, just sleep a bit
-                        CTimePoint::TaskSleepFor(250);
+                        // nothing to do: the receive above already waits when
+                        // idle, and not sleeping here keeps a burst of junk
+                        // from delaying the subscriber's keepalive
                         break;
                 }
             }
@@ -995,56 +1110,69 @@ void CReflector::JsonReportThread(CReflector *This)
     }
     else
     {
-        std::cout << "Error creating monitor socket" << std::endl;
+        std::cout << "Error creating monitor socket on " << g_Config.GetJsonBindIp()
+                  << ":" << g_Config.GetPort("JSON_PORT") << std::endl;
     }
+
+    // the feed is not being served any more, so stop queueing notifications
+    // for it; this also covers the socket failing to open
+    This->m_bJsonRunning = false;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // notifications
 
+// Queued only while the JSON thread is there to drain them, and never past
+// JSON_NOTIFY_QUEUE_MAX: a monitor that misses one catches up on the next.
+#define JSON_NOTIFY_QUEUE_MAX   1000
+
+void CReflector::PushNotification(const CNotification &notification)
+{
+    if ( !m_bJsonRunning )
+    {
+        return;
+    }
+    m_Notifications.Lock();
+    if ( m_Notifications.size() < JSON_NOTIFY_QUEUE_MAX )
+    {
+        m_Notifications.push(notification);
+    }
+    m_Notifications.Unlock();
+}
+
 void CReflector::OnPeersChanged(void)
 {
     CNotification notification(NOTIFICATION_PEERS);
     
-    m_Notifications.Lock();
-    m_Notifications.push(notification);
-    m_Notifications.Unlock();
+    PushNotification(notification);
 }
 
 void CReflector::OnClientsChanged(void)
 {
     CNotification notification(NOTIFICATION_CLIENTS);
 
-    m_Notifications.Lock();
-    m_Notifications.push(notification);
-    m_Notifications.Unlock();
+    PushNotification(notification);
 }
 
 void CReflector::OnUsersChanged(void)
 {
     CNotification notification(NOTIFICATION_USERS);
 
-    m_Notifications.Lock();
-    m_Notifications.push(notification);
-    m_Notifications.Unlock();
+    PushNotification(notification);
 }
 
 void CReflector::OnStreamOpen(const CCallsign &callsign)
 {
     CNotification notification(NOTIFICATION_STREAM_OPEN, callsign);
 
-    m_Notifications.Lock();
-    m_Notifications.push(notification);
-    m_Notifications.Unlock();
+    PushNotification(notification);
 }
 
 void CReflector::OnStreamClose(const CCallsign &callsign)
 {
     CNotification notification(NOTIFICATION_STREAM_CLOSE, callsign);
 
-    m_Notifications.Lock();
-    m_Notifications.push(notification);
-    m_Notifications.Unlock();
+    PushNotification(notification);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -1217,55 +1345,98 @@ void CReflector::WriteXmlFile(std::ofstream &xmlFile)
 ////////////////////////////////////////////////////////////////////////////////////////
 // json helpers
 
+// JSON is built into fixed buffers: an entry that would not fit, with room left for the closing "]}", is left
+// out rather than written past the end, and the commas follow what was actually written
+#define JSON_NBMAX_NODES	250
+#define JSON_ENTRY_MAX		256
+
+static bool JsonAppend(char *Buffer, size_t size, size_t &len, const char *s)
+{
+    size_t n = ::strlen(s);
+    if ( len + n + 3 > size )
+    {
+        return false;
+    }
+    ::memcpy(Buffer + len, s, n + 1);
+    len += n;
+    return true;
+}
+
+static void JsonClose(char *Buffer, size_t len)
+{
+    ::memcpy(Buffer + len, "]}", 3);
+}
+
 void CReflector::SendJsonReflectorObject(CUdpSocket &Socket, CIp &Ip)
 {
 	char Buffer[1024];
  	char cs[CALLSIGN_LEN+1];
  	char mod[8] = "\"A\"";
+    size_t len;
 
  	// get reflector callsign
     m_Callsign.GetCallsign((uint8 *)cs);
     cs[CALLSIGN_LEN] = 0;
+    CCallsign::JsonSafe(cs);
 
 	// build string
-	::sprintf(Buffer, "{\"reflector\":\"%s\",\"modules\":[", cs);
+	::snprintf(Buffer, sizeof(Buffer), "{\"reflector\":\"%s\",\"modules\":[", cs);
+    len = ::strlen(Buffer);
     for ( int i = 0; i < NB_OF_MODULES; i++ )
     {
-    	::strcat(Buffer, mod);
-    	mod[1]++;
-        if ( i < NB_OF_MODULES-1 )
+        if ( ((i > 0) && !JsonAppend(Buffer, sizeof(Buffer), len, ",")) ||
+             !JsonAppend(Buffer, sizeof(Buffer), len, mod) )
         {
-        	::strcat(Buffer, ",");
+            break;
         }
+    	mod[1]++;
     }
-    ::strcat(Buffer, "]}");
+    JsonClose(Buffer, len);
 
     // and send
     Socket.Send(Buffer, Ip);
 }
 
-#define JSON_NBMAX_NODES	250
+// one table's entries, as many as fit
+template <class LIST, class ITEM>
+static void JsonAppendEntries(char *Buffer, size_t size, size_t &len, LIST *list, ITEM *(LIST::*get)(int), int max)
+{
+    char entry[JSON_ENTRY_MAX];
+    int written = 0;
+
+    for ( int i = 0; (i < list->GetSize()) && (written < max); i++ )
+    {
+        (list->*get)(i)->GetJsonObject(entry, sizeof(entry));
+        if ( entry[0] == 0 )
+        {
+            continue;
+        }
+        size_t mark = len;
+        if ( ((written > 0) && !JsonAppend(Buffer, size, len, ",")) || !JsonAppend(Buffer, size, len, entry) )
+        {
+            len = mark;
+            Buffer[len] = 0;
+            break;
+        }
+        written++;
+    }
+}
 
 void CReflector::SendJsonNodesObject(CUdpSocket &Socket, CIp &Ip)
 {
-	char Buffer[12+(JSON_NBMAX_NODES*94)];
+	char Buffer[12+(JSON_NBMAX_NODES*96)];
+    size_t len;
 
     // nodes object table
-    ::sprintf(Buffer, "{\"nodes\":[");
+    ::snprintf(Buffer, sizeof(Buffer), "{\"nodes\":[");
+    len = ::strlen(Buffer);
     // lock
     CClients *clients = GetClients();
     // iterate on clients
-    for ( int i = 0; (i < clients->GetSize()) && (i < JSON_NBMAX_NODES); i++ )
-    {
-        clients->GetClient(i)->GetJsonObject(Buffer);
-        if ( i < clients->GetSize()-1 )
-        {
-        	::strcat(Buffer, ",");
-        }
-    }
+    JsonAppendEntries(Buffer, sizeof(Buffer), len, clients, &CClients::GetClient, JSON_NBMAX_NODES);
     // unlock
     ReleaseClients();
-    ::strcat(Buffer, "]}");
+    JsonClose(Buffer, len);
 
     // and send
     //std::cout << Buffer << std::endl;
@@ -1274,26 +1445,21 @@ void CReflector::SendJsonNodesObject(CUdpSocket &Socket, CIp &Ip)
 
 void CReflector::SendJsonStationsObject(CUdpSocket &Socket, CIp &Ip)
 {
-	char Buffer[15+(LASTHEARD_USERS_MAX_SIZE*94)];
+	char Buffer[15+(LASTHEARD_USERS_MAX_SIZE*100)];
+    size_t len;
 
     // stations object table
-    ::sprintf(Buffer, "{\"stations\":[");
+    ::snprintf(Buffer, sizeof(Buffer), "{\"stations\":[");
+    len = ::strlen(Buffer);
 
     // lock
     CUsers *users = GetUsers();
     // iterate on users
-    for ( int i = 0; i < users->GetSize(); i++ )
-    {
-        users->GetUser(i)->GetJsonObject(Buffer);
-        if ( i < users->GetSize()-1 )
-        {
-        	::strcat(Buffer, ",");
-        }
-    }
+    JsonAppendEntries(Buffer, sizeof(Buffer), len, users, &CUsers::GetUser, LASTHEARD_USERS_MAX_SIZE);
     // unlock
     ReleaseUsers();
 
-    ::strcat(Buffer, "]}");
+    JsonClose(Buffer, len);
 
     // and send
     //std::cout << Buffer << std::endl;
@@ -1307,7 +1473,8 @@ void CReflector::SendJsonOnairObject(CUdpSocket &Socket, CIp &Ip, const CCallsig
 
     // onair object
     Callsign.GetCallsignString(sz);
-    ::sprintf(Buffer, "{\"onair\":\"%s\"}", sz);
+    CCallsign::JsonSafe(sz);
+    ::snprintf(Buffer, sizeof(Buffer), "{\"onair\":\"%s\"}", sz);
 
     // and send
     //std::cout << Buffer << std::endl;
@@ -1321,7 +1488,8 @@ void CReflector::SendJsonOffairObject(CUdpSocket &Socket, CIp &Ip, const CCallsi
 
     // offair object
     Callsign.GetCallsignString(sz);
-    ::sprintf(Buffer, "{\"offair\":\"%s\"}", sz);
+    CCallsign::JsonSafe(sz);
+    ::snprintf(Buffer, sizeof(Buffer), "{\"offair\":\"%s\"}", sz);
 
     // and send
     //std::cout << Buffer << std::endl;

@@ -43,7 +43,9 @@ enum EConfigKind
     KIND_IP,            // IPv4 address
     KIND_HOST,          // IPv4 address or hostname
     KIND_CALLSIGN,      // reflector callsign, XLX + 3 characters
-    KIND_PATH           // absolute file path
+    KIND_DSTAR_CALLSIGN,// station callsign, 3 to 7 letters and digits, or empty
+    KIND_PATH,          // absolute file path
+    KIND_APIKEY         // shared secret, empty or fMin to fMax printable non-space characters
 };
 
 struct SConfigKey
@@ -67,6 +69,8 @@ static const SConfigKey g_ConfigKeys[] =
     { "NETWORK",   "DSCP_MARKING_ENABLE",  KIND_INT,      false, DSCP_MARKING_ENABLE, NULL, 0, 1 },
     { "NETWORK",   "DSCP_VALUE",           KIND_INT,      false, DSCP_VALUE, NULL, 0, 63 },
 
+    { "DPLUS",     "PEER_LOGIN_CALLSIGN",  KIND_DSTAR_CALLSIGN, true, 0, DPLUS_PEER_LOGIN_CALLSIGN, 0, 0 },
+
     { "PORTS",     "DEXTRA_PORT",          KIND_INT,      true,  DEXTRA_PORT, NULL, 1, 65535 },
     { "PORTS",     "DPLUS_PORT",           KIND_INT,      true,  DPLUS_PORT, NULL, 1, 65535 },
     { "PORTS",     "DCS_PORT",             KIND_INT,      true,  DCS_PORT, NULL, 1, 65535 },
@@ -88,6 +92,10 @@ static const SConfigKey g_ConfigKeys[] =
     { "YSF",       "DEFAULT_NODE_RX_FREQ", KIND_INT,      false, YSF_DEFAULT_NODE_RX_FREQ, NULL, 0, 4.0e9f },
 
     { "IMRS",      "AUTOLINK_MODULE",      KIND_MODULE,   false, IMRS_AUTOLINK_MODULE, NULL, 0, 0 },
+
+    { "JSON",      "ENABLE",               KIND_INT,      true,  JSON_ENABLE, NULL, 0, 1 },
+    { "JSON",      "BIND_IP",              KIND_IP,       true,  0, JSON_BIND_IP, 0, 0 },
+    { "JSON",      "APIKEY",               KIND_APIKEY,   true,  0, JSON_APIKEY, JSON_APIKEY_MIN, JSON_APIKEY_MAX },
 
     { "GAIN",      "YSF_TO_DMR",           KIND_FLOAT,    false, GAIN_YSF_TO_DMR, NULL, -90, 90 },
     { "GAIN",      "DMR_TO_YSF",           KIND_FLOAT,    false, GAIN_DMR_TO_YSF, NULL, -90, 90 },
@@ -277,11 +285,56 @@ static bool Validate(const SConfigKey &key, const std::string &text, std::string
             *value = callsign;
             return true;
         }
+        case KIND_DSTAR_CALLSIGN:
+        {
+            std::string callsign = Upper(text);
+            bool letter = false;
+            bool digit = false;
+            for ( char c : callsign )
+            {
+                letter |= (::isalpha((unsigned char)c) != 0);
+                digit |= (::isdigit((unsigned char)c) != 0);
+                if ( !::isalnum((unsigned char)c) )
+                {
+                    return false;
+                }
+            }
+            if ( !callsign.empty() && (callsign.size() < 3 || callsign.size() > 7 || !letter || !digit) )
+            {
+                return false;
+            }
+            *value = callsign;
+            return true;
+        }
         case KIND_PATH:
         {
             if ( text.empty() || text[0] != '/' )
             {
                 return false;
+            }
+            *value = text;
+            return true;
+        }
+        case KIND_APIKEY:
+        {
+            // empty is allowed and turns the feature off
+            if ( text.empty() )
+            {
+                *value = "";
+                return true;
+            }
+            // otherwise length-bounded, and printable with no spaces or control
+            // characters so it survives the line parser and leaves no ambiguity
+            if ( text.size() < (size_t)key.fMin || text.size() > (size_t)key.fMax )
+            {
+                return false;
+            }
+            for ( char c : text )
+            {
+                if ( (unsigned char)c <= ' ' || (unsigned char)c >= 0x7f )
+                {
+                    return false;
+                }
             }
             *value = text;
             return true;
@@ -298,7 +351,9 @@ static const char *Range(const SConfigKey &key)
         case KIND_IP:       return "an IPv4 address";
         case KIND_HOST:     return "an IPv4 address or hostname";
         case KIND_CALLSIGN: return "XLX and 3 letters or digits";
+        case KIND_DSTAR_CALLSIGN: return "a callsign of up to 7 characters, or empty";
         case KIND_PATH:     return "a full path, starting with /";
+        case KIND_APIKEY:   return "empty, or a key of printable characters without spaces";
         default:            return NULL;
     }
 }
@@ -456,7 +511,9 @@ bool CConfig::ReadFile(void)
         const SConfigKey *key = (equals == std::string::npos) ? NULL : FindKey(section, name);
         if ( key == NULL )
         {
-            std::cout << "Config: line " << lineNumber << " ignored, unknown setting in [" << section << "]: " << line << std::endl;
+            // a mistyped key name in [JSON] could be the API key line, so the value stays out of the log
+            std::cout << "Config: line " << lineNumber << " ignored, unknown setting in [" << section << "]: "
+                      << ((section == "JSON") ? name : line) << std::endl;
             continue;
         }
 
@@ -469,7 +526,11 @@ bool CConfig::ReadFile(void)
         if ( !Validate(*key, text, &value) )
         {
             std::cout << "Config: line " << lineNumber << " ignored, bad value for " << key->name << " (";
-            if ( Range(*key) != NULL )
+            if ( key->kind == KIND_APIKEY )
+            {
+                std::cout << key->fMin << " to " << key->fMax << " printable characters, no spaces";
+            }
+            else if ( Range(*key) != NULL )
             {
                 std::cout << Range(*key);
             }
@@ -477,7 +538,16 @@ bool CConfig::ReadFile(void)
             {
                 std::cout << key->fMin << " to " << key->fMax;
             }
-            std::cout << "): " << text << std::endl;
+            // never echo the key itself
+            if ( key->kind != KIND_APIKEY )
+            {
+                std::cout << "): " << text;
+            }
+            else
+            {
+                std::cout << ")";
+            }
+            std::cout << std::endl;
             continue;
         }
         values[id] = value;
@@ -501,7 +571,15 @@ void CConfig::Report(void) const
             section = key.section;
             std::cout << "Config: [" << section << "]";
         }
-        std::cout << " " << key.name << "=" << m_Values.at(KeyId(key));
+        if ( key.kind == KIND_APIKEY )
+        {
+            // never write the key to the log
+            std::cout << " " << key.name << "=" << (m_Values.at(KeyId(key)).empty() ? "(not set)" : "(set)");
+        }
+        else
+        {
+            std::cout << " " << key.name << "=" << m_Values.at(KeyId(key));
+        }
     }
     std::cout << std::endl;
 }
@@ -528,6 +606,11 @@ std::string CConfig::GetTranscoderHost(void) const
     return m_TranscoderHost;
 }
 
+std::string CConfig::GetDplusPeerLoginCallsign(void) const
+{
+    return m_StartValues.at("DPLUS.PEER_LOGIN_CALLSIGN");
+}
+
 uint16 CConfig::GetPort(const char *name) const
 {
     return (uint16)std::stoi(m_StartValues.at(std::string("PORTS.") + name));
@@ -536,4 +619,19 @@ uint16 CConfig::GetPort(const char *name) const
 const char *CConfig::GetPath(const char *name) const
 {
     return m_StartValues.at(std::string("FILES.") + name).c_str();
+}
+
+bool CConfig::IsJsonEnabled(void) const
+{
+    return std::stoi(m_StartValues.at("JSON.ENABLE")) != 0;
+}
+
+const char *CConfig::GetJsonBindIp(void) const
+{
+    return m_StartValues.at("JSON.BIND_IP").c_str();
+}
+
+std::string CConfig::GetJsonApiKey(void) const
+{
+    return m_StartValues.at("JSON.APIKEY");
 }

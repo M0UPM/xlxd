@@ -4,6 +4,7 @@
 //
 //  Created by Jean-Luc Deltombe (LX3JL) on 10/12/2016.
 //  Copyright © 2016 Jean-Luc Deltombe (LX3JL). All rights reserved.
+//  Copyright 2026 Andy Taylor (MW0MWZ)
 //
 // ----------------------------------------------------------------------------
 //    This file is part of xlxd.
@@ -156,20 +157,26 @@ void CPeer::WriteXml(std::ofstream &xmlFile)
     xmlFile << "</PEER>" << std::endl;
 }
 
-void CPeer::GetJsonObject(char *Buffer)
+void CPeer::GetJsonObject(char *sz, size_t size)
 {
-    char sz[512];
     char mbstr[100];
     char cs[16];
-    
-    if (std::strftime(mbstr, sizeof(mbstr), "%A %c", std::localtime(&m_LastHeardTime)))
+
+    sz[0] = 0;
+    struct tm tmv;
+    if ((::localtime_r(&m_LastHeardTime, &tmv) != NULL) && std::strftime(mbstr, sizeof(mbstr), "%A %c", &tmv))
     {
+        char modules[sizeof(m_ReflectorModules)+1];
+
         m_Callsign.GetCallsignString(cs);
+        ::snprintf(modules, sizeof(modules), "%s", m_ReflectorModules);
+        CCallsign::JsonSafe(cs);
+        CCallsign::JsonSafe(modules);
+        CCallsign::JsonSafe(mbstr);
         
-        ::sprintf(sz, "{\"callsign\":\"%s\",\"linkedto\":\"%s\",\"time\":\"%s\"}",
+        ::snprintf(sz, size, "{\"callsign\":\"%s\",\"linkedto\":\"%s\",\"time\":\"%s\"}",
                   cs,
-                  m_ReflectorModules,
+                  modules,
                   mbstr);
-        ::strcat(Buffer, sz);
     }
 }

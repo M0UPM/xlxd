@@ -45,7 +45,7 @@
 // version -----------------------------------------------------
 #define VERSION_MAJOR                   2
 #define VERSION_MINOR                   7
-#define VERSION_REVISION                0
+#define VERSION_REVISION                2
 
 // global ------------------------------------------------------
 #define RUN_AS_DAEMON
@@ -117,6 +117,7 @@
 #define DPLUS_PEER_KEEPALIVE_TIMEOUT    (DPLUS_PEER_KEEPALIVE_PERIOD*6)     // in seconds
 #define DPLUS_PEER_RECONNECT_PERIOD     5                                   // in seconds
 #define DPLUS_PEER_CONNECT_TIMEOUT      10                                  // in seconds (for handshake)
+#define DPLUS_PEER_LOGIN_CALLSIGN       ""                                  // [ini] callsign for REF peer links, empty = REFnnn
 
 // DCS - timing matched to ircDDBGateway (5s poll, 60s timeout)
 #define DCS_PORT                        30051                               // [ini] UDP port to listen on
@@ -240,6 +241,12 @@
 #define XML_UPDATE_PERIOD               10                                  // in seconds
 #define JSON_UPDATE_PERIOD              10                                  // in seconds
 #define JSON_PORT                       10001                               // [ini] UDP port
+#define JSON_ENABLE                     0                                   // [ini] 1 = serve the UDP JSON monitor feed, 0 = off (default)
+#define JSON_BIND_IP                    "127.0.0.1"                         // [ini] IP the feed binds to; 0.0.0.0 for every interface
+#define JSON_APIKEY                     ""                                  // [ini] key a monitor must present; empty = feed off
+#define JSON_APIKEY_MIN                 32                                  // shortest accepted API key
+#define JSON_APIKEY_MAX                 256                                 // longest accepted API key
+#define JSON_SESSION_TIMEOUT            120                                 // seconds of silence before a connected monitor is dropped (it should "ping <key>" every ~30s)
 
 // system paths -------------------------------------------------
 #define XML_PATH                        "/var/log/xlxd.xml"                 // [ini]

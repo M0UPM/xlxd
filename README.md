@@ -370,7 +370,8 @@ nano /xlxd/xlxd.ini
 ```
 
 Set at least `CALLSIGN` and `LISTEN_IP`, and `TRANSCODER_HOST` (an IP or hostname) if AMBEd is on
-another machine. Anything left out uses the default from `main.h`. xlxd checks
+another machine. If AMBEd is on this machine, leave `TRANSCODER_HOST` at `127.0.0.1` and set
+AMBEd's `LISTEN_IP` to `127.0.0.1` too. Anything left out uses the default from `main.h`. xlxd checks
 the file every 3 minutes, and most changes apply without a restart; the file
 says which ones need one.
 
@@ -419,7 +420,7 @@ XLX Server requires the following ports to be open and forwarded properly:
 | 80 | TCP | HTTP (dashboard) |
 | 443 | TCP | HTTPS (optional) |
 | 8080 | TCP | RepNet (optional) |
-| 10001 | UDP | JSON interface |
+| 10001 | UDP | JSON monitor feed (off by default, see below) |
 | 10002 | UDP | XLX interlink |
 | 22 | TCP | SSH |
 | 17000 | UDP | M17 protocol |
@@ -435,6 +436,50 @@ XLX Server requires the following ports to be open and forwarded properly:
 | 40000 | UDP | Icom Terminal DV |
 | 21110 | UDP | Yaesu IMRS |
 | 8443 | TCP | TETRA Brew server (FlowStation/BlueStation) |
+
+The JSON monitor feed on UDP 10001 is a live push feed for an external monitor
+that subscribes to it. The bundled dashboards do not use it; they read the XML
+report file instead.
+
+It is **off by default** and stays off until you turn it on in the `[JSON]`
+section of `xlxd.ini`:
+
+```ini
+[JSON]
+ENABLE=1
+BIND_IP=127.0.0.1
+APIKEY=<a long random key, e.g. the output of: openssl rand -hex 32>
+```
+
+`ENABLE` and `APIKEY` are both required: with `ENABLE=0`, or with no `APIKEY`
+set, nothing listens on the port at all. The key must be 32 to 256 printable
+characters with no spaces. A monitor subscribes by sending `hello <APIKEY>`;
+any request with a wrong or missing key is ignored with no reply, so the key
+cannot be found by probing.
+
+Sessions are kept alive by the client: after `hello`, it should send
+`ping <APIKEY>` about every 30 seconds. A connection that goes 120 seconds
+without a valid `ping` (or `hello`) is dropped and must re-send `hello` to
+resume. Updates are sent only to the address that authenticated, and only that
+address, with the key, can end the session by sending `bye <APIKEY>`.
+
+`BIND_IP` sets which address the feed listens on. The default `127.0.0.1`
+reaches only this machine, which suits a dashboard or monitor running locally
+and needs no firewall rule. Use `0.0.0.0` for every interface, or a specific
+address (such as a VPN or tunnel IP) to expose it on just that one. It is
+separate from the reflector's own `LISTEN_IP`. All three settings need a
+restart to take effect, and `xlxd.ini` should be readable only by root so the
+key stays private.
+
+The key and the feed travel as plain text. On the default loopback address
+that never leaves the machine; if you bind it to a network address, carry it
+inside a VPN or tunnel, or at least firewall the port to the monitor's address,
+as anyone who can see the traffic can read the key.
+
+Expose and forward 10001 only if you run a monitor on another host that needs
+it, and then open it only to that host. Otherwise leave it closed: a local
+monitor reaches it over loopback with no firewall rule, and nothing else needs
+it.
 
 ---
 
@@ -745,6 +790,8 @@ REF123 192.168.1.100 BC               # XLX module B links to REF123 module C
 - Voice traffic flows bidirectionally between the linked XLX module and the remote REF module
 - **No AMBEd required for D-Star**: REF and D-Star both use AMBE+ codec, so voice data passes directly through XLXd
 - DMR, YSF, NXDN, M17, and P25 users are transcoded via AMBEd as normal
+- XLX logs in with `PEER_LOGIN_CALLSIGN` from `[DPlus]` in `xlxd.ini`, and sends it in RPT1 with the local module. A REF reflector can refuse traffic ("rpt1 not registered") unless it is a callsign registered on the D-Star gateway network, so set it to yours. Left empty, XLX uses its own callsign as `REFnnn`
+- XLX only takes traffic for the linked REF module: a header is accepted when its RPT1 or RPT2 is the REF callsign with that module, as in ircDDBGateway. Headers naming another module of the same REF are dropped. A REF that names itself in neither field is passed as before, and logged once
 
 ### Module Mapping
 
@@ -793,7 +840,7 @@ XLX (client)                           REF (server)
 - The REF reflector must be accessible from your XLX server
 - D-Star traffic flows directly without transcoding
 - Other modes (DMR, YSF, M17, etc.) are transcoded via AMBEd
-- XLX identifies itself using its configured callsign (with REF prefix)
+- XLX identifies itself using its configured callsign (with REF prefix), or `PEER_LOGIN_CALLSIGN` from `[DPlus]` in `xlxd.ini` when it is set
 - Connection state is logged: connecting → logging in → connected
 
 ---
@@ -1163,6 +1210,8 @@ sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
 - If stuck at "connecting", the REF may be unreachable or port blocked
 - If stuck at "logging in", the REF may be rejecting the login (check REF's whitelist)
 - If "login nack" received, your callsign may not be authorized on that REF
+- If the REF logs "transmit prohibited, rpt1 not registered", set `PEER_LOGIN_CALLSIGN` in `xlxd.ini` to a callsign registered on the D-Star gateway network
+- If XLX logs that the peer "sent a header with RPT1 ... and RPT2 ..., neither is REFnnn", the name in xlxd.interlink is not the name the reflector uses for itself. Traffic is still passed, but from all of its modules
 
 ### XRF peering issues
 - Verify the XRF hostname and port are correct in xlxd.interlink (default port 30001)
@@ -1231,6 +1280,7 @@ GPL v3 - See LICENSE file for details.
   - Cross-mode patterns and protocol handling inspiration
 
 ### REF/DPlus Reflector Peering
+- **Dan Srebnick (K2IE)** - DPlus login refinements
 - **Andy Taylor (MW0MWZ)** - REF/DPlus reflector peering implementation
   - Native DPlus protocol peering support (XLX as client to REF)
   - Bidirectional voice bridging between REF reflectors and XLX

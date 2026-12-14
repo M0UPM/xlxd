@@ -215,7 +215,7 @@ CCodecStream::~CCodecStream()
 ////////////////////////////////////////////////////////////////////////////////////////
 // initialization
 
-bool CCodecStream::Init(uint16 uiPort, const CIp &Ip)
+bool CCodecStream::Init(uint16 uiPort, const CIp &Ip, const CIp &LocalIp)
 {
     bool ok;
     
@@ -227,7 +227,7 @@ bool CCodecStream::Init(uint16 uiPort, const CIp &Ip)
     m_uiPort = uiPort;
     
     // create our socket
-    ok = m_Socket.Open(uiPort);
+    ok = m_Socket.Open(uiPort, LocalIp);
     if ( ok )
     {
         // flush any stale packets from previous stream on this port
@@ -274,7 +274,7 @@ bool CCodecStream::Init(uint16 uiPort, const CIp &Ip)
     }
     else
     {
-        std::cout << "Error opening socket on port UDP" << uiPort << " on ip " << g_Reflector.GetListenIp() << std::endl;
+        std::cout << "Error opening socket on port UDP" << uiPort << " on ip " << LocalIp << std::endl;
         m_bConnected = false;
     }
     
