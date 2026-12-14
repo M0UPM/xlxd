@@ -1012,6 +1012,12 @@ connect to the reflector directly, the same way it would connect to
 TetraPack. TETRA radios on that base station then talk to
 D-Star, DMR, YSF, NXDN and P25 users on the reflector's modules.
 
+> **Do not bridge this Brew server to TetraPack.** It is a standalone Brew
+> server for your own base stations, not part of TetraPack, and the TetraPack
+> team do not want reflectors or other Brew servers bridged onto their
+> network. Point each base station at either this reflector or TetraPack, and
+> don't run a bridge between them.
+
 ### How It Works
 
 - xlxd listens for Brew connections on **TCP 8443** (plain WebSocket, `ws://`).
