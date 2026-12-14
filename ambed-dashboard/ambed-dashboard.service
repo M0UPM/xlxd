@@ -1,0 +1,21 @@
+[Unit]
+Description=AMBEd dashboard (web view of ambed.service)
+After=network-online.target ambed.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ambed-dash
+Group=ambed-dash
+SupplementaryGroups=systemd-journal video
+EnvironmentFile=-/etc/default/ambed-dashboard
+ExecStart=/usr/bin/python3 /opt/ambed-dashboard/ambed_dashboard.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

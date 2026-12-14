@@ -1,0 +1,35 @@
+# /etc/default/ambed-watchdog — read on every check, no restart needed after editing
+
+# seconds allowed from start until ambed logs "AMBEd started and listening"
+INIT_TIMEOUT=60
+# restart if ambed comes up with fewer vocoder channels than this
+# (1 = any; set to your full count, e.g. 12, to insist every stick opens)
+MIN_CHANNELS=1
+# restart if a stick goes "unresponsive, trying to re-open" this often...
+UNRESP_LIMIT=3
+# ...within this many seconds
+UNRESP_WINDOW=600
+# never restart more than MAX_RESTARTS times per WINDOW seconds
+MAX_RESTARTS=4
+WINDOW=3600
+# how to reset the sticks before a restart:
+#   auto    = USB port reset first; if the next check still finds a problem, power-cycle the
+#             USB hub the sticks hang off with uhubctl (default; needs: apt install uhubctl)
+#   reset   = USB port reset only
+#   uhubctl = always power-cycle the hub
+#   none    = no reset
+USB_RESET=auto
+# hub to power-cycle; leave empty to find it from where the sticks are (see: sudo ambed-watchdog status)
+UHUBCTL_LOC=
+# give up on a single USB reset after this many seconds
+RESET_TIMEOUT=15
+# 1 = when the restart limit is used up and ambed still isn't right, reboot the Pi
+#     (at most once every REBOOT_MIN_GAP seconds). Off by default: the Pi may run other things.
+REBOOT_LAST_RESORT=0
+REBOOT_MIN_GAP=21600
+# check that every vocoder stick plugged into USB is actually working in ambed (1 = on)
+CHECK_STICKS=1
+# USB product names that count as vocoder sticks (other FTDI adapters are ignored)
+STICK_MATCH='USB-3003|USB-3000|DVstick|ThumbDV|DV3000|AMBE'
+# stop restarting for a stick that is still broken after this many restarts in a row
+BAD_AFTER=3

@@ -1,0 +1,115 @@
+diff --git a/ambed/cconfig.cpp b/ambed/cconfig.cpp
+index 4614412..7ac959f 100644
+--- a/ambed/cconfig.cpp
++++ b/ambed/cconfig.cpp
+@@ -324,6 +324,7 @@ const char *CConfig::GetModeName(uint8 uiCodec)
+         case CODEC_AMBE2PLUS:   return "DMR";
+         case CODEC_CODEC2:      return "M17";
+         case CODEC_IMBE:        return "P25";
++        case CODEC_ACELP:       return "ACELP";     // TETRA (Brew)
+         default:                return "NONE";
+     }
+ }
+diff --git a/ambed/cudpsocket.cpp b/ambed/cudpsocket.cpp
+index 68eed1e..e878a84 100644
+--- a/ambed/cudpsocket.cpp
++++ b/ambed/cudpsocket.cpp
+@@ -64,7 +64,12 @@ bool CUdpSocket::Open(const CIp &ListenIp, uint16 uiPort)
+         m_SocketAddr.sin_family = AF_INET;
+         m_SocketAddr.sin_port = htons(uiPort);
+         m_SocketAddr.sin_addr.s_addr = inet_addr(ListenIp);
+-        
++
++        // allow binding a LISTEN_IP that is not on an interface yet (DHCP /
++        // network still coming up at boot); packets arrive once it appears
++        int one = 1;
++        ::setsockopt(m_Socket, IPPROTO_IP, IP_FREEBIND, &one, sizeof(one));
++
+         if ( bind(m_Socket, (struct sockaddr *)&m_SocketAddr, sizeof(struct sockaddr_in)) == 0 )
+         {
+             fcntl(m_Socket, F_SETFL, O_NONBLOCK);
+diff --git a/ambed/cusb3xxxinterface.cpp b/ambed/cusb3xxxinterface.cpp
+index 6ff8fa6..f7ce3be 100644
+--- a/ambed/cusb3xxxinterface.cpp
++++ b/ambed/cusb3xxxinterface.cpp
+@@ -80,6 +80,14 @@ CUsb3xxxInterface::~CUsb3xxxInterface()
+         delete m_ChannelQueues[i];
+     }
+     m_ChannelQueues.clear();
++
++    // release the dongle so the next start finds it in a clean state
++    if ( m_FtdiHandle != NULL )
++    {
++        FT_Purge(m_FtdiHandle, FT_PURGE_RX | FT_PURGE_TX);
++        FT_Close(m_FtdiHandle);
++        m_FtdiHandle = NULL;
++    }
+ }
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////
+diff --git a/ambed/main.cpp b/ambed/main.cpp
+index 69d0abd..7f7e8be 100644
+--- a/ambed/main.cpp
++++ b/ambed/main.cpp
+@@ -30,6 +30,14 @@
+ 
+ #include "syslog.h"
+ #include <sys/stat.h>
++#include <atomic>
++#include <csignal>
++#include <cstring>
++
++// set by SIGTERM / SIGINT (systemctl stop/restart) so main() can return and
++// the static destructors run: threads stop and the FTDI handles get closed
++static std::atomic<bool> g_bRun(true);
++static void OnStopSignal(int) { g_bRun = false; }
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////
+ // global objects
+@@ -126,11 +134,24 @@ int main(int argc, const char * argv[])
+     // Log DSCP status once at startup
+     CUdpSocket::LogDscpStatus();
+ 
+-    // run forever — shutdown is handled by process termination
+-    // (destructors of static objects run on exit)
+-    for (;;)
++    // run until systemd stops us. A plain SIGTERM kills the process without
++    // running destructors, so catch it and return from main() instead.
++    struct sigaction sa;
++    ::memset(&sa, 0, sizeof(sa));
++    sa.sa_handler = OnStopSignal;
++    ::sigaction(SIGTERM, &sa, NULL);
++    ::sigaction(SIGINT, &sa, NULL);
++
++    int iSecs = 0;
++    while ( g_bRun )
+     {
+-        CTimePoint::TaskSleepFor(CONFIG_RELOAD_PERIOD * 1000);
+-        g_Config.Reload();
++        CTimePoint::TaskSleepFor(1000);
++        if ( ++iSecs >= CONFIG_RELOAD_PERIOD )
++        {
++            iSecs = 0;
++            g_Config.Reload();
++        }
+     }
++    std::cout << "Stopping AMBEd" << std::endl;
++    return 0;
+ }
+diff --git a/scripts/ambed.service b/scripts/ambed.service
+index 98ac64f..1c21f34 100644
+--- a/scripts/ambed.service
++++ b/scripts/ambed.service
+@@ -11,8 +11,10 @@ Group=root
+ # driver can claim them
+ ExecStartPre=-/sbin/rmmod ftdi_sio
+ ExecStart=/ambed/ambed /ambed/ambed.ini
+-Restart=on-abnormal
+-RestartSec=5
++Restart=on-failure
++RestartSec=15
++# allow time for threads to stop and dongles to be closed on stop/restart
++TimeoutStopSec=20
+ 
+ [Install]
+ WantedBy=multi-user.target

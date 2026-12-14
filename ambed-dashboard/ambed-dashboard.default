@@ -1,0 +1,6 @@
+# /etc/default/ambed-dashboard — restart ambed-dashboard after editing
+AMBED_DASH_LISTEN=0.0.0.0
+AMBED_DASH_PORT=8095
+AMBED_DASH_UNIT=ambed.service
+# journal lines to read back at start-up
+AMBED_DASH_BACKLOG=20000

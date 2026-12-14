@@ -1,0 +1,126 @@
+diff --git a/ambed/ccontroller.cpp b/ambed/ccontroller.cpp
+index 2a49e38..b4bc7e6 100644
+--- a/ambed/ccontroller.cpp
++++ b/ambed/ccontroller.cpp
+@@ -139,6 +139,7 @@ void CController::Task(void)
+         // crack packet
+         if ( IsValidOpenstreamPacket(Buffer, &Callsign, &CodecIn, &CodecOut1, &CodecOut2, &CodecOut3, &CodecOut4) )
+         {
++            ClientSeen(Callsign, Ip);
+             std::cout << "Stream Open from " << Callsign << " at " << Ip
+                       << " CodecIn=" << (int)CodecIn
+                       << " Out1=" << (int)CodecOut1
+@@ -169,7 +170,8 @@ void CController::Task(void)
+         }
+         else if ( IsValidKeepAlivePacket(Buffer, &Callsign) )
+         {
+-            //std::cout << "ping - " << Callsign << std::endl;
++            // note the server (logs "connected" the first time / after it was lost)
++            ClientSeen(Callsign, Ip);
+             // pong back
+             EncodeKeepAlivePacket(&Buffer);
+             m_Socket.Send(Buffer, Ip);
+@@ -177,6 +179,13 @@ void CController::Task(void)
+     }
+     
+     
++    // servers that stopped sending keepalives (checked once a second)
++    if ( m_LastClientCheck.DurationSinceNow() >= 1.0 )
++    {
++        CheckClients();
++        m_LastClientCheck.Now();
++    }
++
+     // HandleTimout/keepalive
+     bool timeout;
+     do
+@@ -209,6 +218,42 @@ void CController::Task(void)
+     } while (timeout);
+ }
+ 
++////////////////////////////////////////////////////////////////////////////////////////
++// xlxd server tracking
++
++void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
++{
++    std::string cs((const char *)Callsign);
++    while ( !cs.empty() && (cs.back() == ' ' || cs.back() == '\0') ) cs.pop_back();
++    std::string key = cs + " at " + std::string((const char *)Ip);
++
++    auto it = m_Clients.find(key);
++    if ( it == m_Clients.end() )
++    {
++        std::cout << "Server " << key << " connected" << std::endl;
++        it = m_Clients.insert(std::make_pair(key, CClient())).first;
++    }
++    else if ( !it->second.Connected )
++    {
++        std::cout << "Server " << key << " reconnected" << std::endl;
++    }
++    it->second.Connected = true;
++    it->second.LastSeen.Now();
++}
++
++void CController::CheckClients(void)
++{
++    for ( auto &c : m_Clients )
++    {
++        if ( c.second.Connected && (c.second.LastSeen.DurationSinceNow() > CLIENT_KEEPALIVE_TIMEOUT) )
++        {
++            c.second.Connected = false;
++            std::cout << "Server " << c.first << " lost (no keepalive for "
++                      << CLIENT_KEEPALIVE_TIMEOUT << "s)" << std::endl;
++        }
++    }
++}
++
+ ////////////////////////////////////////////////////////////////////////////////////////
+ // streams management
+ 
+diff --git a/ambed/ccontroller.h b/ambed/ccontroller.h
+index 075c5b6..7a3539c 100644
+--- a/ambed/ccontroller.h
++++ b/ambed/ccontroller.h
+@@ -25,8 +25,15 @@
+ #ifndef ccontroller_h
+ #define ccontroller_h
+ 
++#include <map>
++#include <string>
+ #include "ccallsign.h"
+ #include "cstream.h"
++#include "ctimepoint.h"
++
++// an xlxd server is "lost" when no keepalive arrives for this long (same as xlxd's own
++// TRANSCODER_KEEPALIVE_TIMEOUT: keepalive every 5 s, lost after 30 s)
++#define CLIENT_KEEPALIVE_TIMEOUT    30      // in seconds
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////
+ // class
+@@ -77,6 +84,10 @@ protected:
+     // codec helpers
+     bool IsValidCodecIn(uint8);
+     bool IsValidCodecOut(uint8);
++
++    // xlxd server tracking (from keepalives and stream requests)
++    void ClientSeen(const CCallsign &, const CIp &);
++    void CheckClients(void);
+     
+ protected:
+     // control socket
+@@ -89,6 +100,15 @@ protected:
+     std::mutex             m_Mutex;
+     std::vector<CStream *> m_Streams;
+ 
++    // xlxd servers that have talked to us: key "CALLSIGN at IP"
++    struct CClient
++    {
++        CTimePoint  LastSeen;
++        bool        Connected;
++    };
++    std::map<std::string, CClient> m_Clients;
++    CTimePoint      m_LastClientCheck;
++
+     // thread
+     std::atomic<bool> m_bStopThread;
+     std::thread     *m_pThread;

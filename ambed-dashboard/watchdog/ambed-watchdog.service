@@ -1,0 +1,7 @@
+[Unit]
+Description=Watchdog for ambed.service (restarts it when hung or without vocoders)
+After=ambed.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ambed-watchdog check
