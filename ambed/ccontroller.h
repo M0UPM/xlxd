@@ -100,13 +100,14 @@ protected:
     std::mutex             m_Mutex;
     std::vector<CStream *> m_Streams;
 
-    // xlxd servers that have talked to us: key "CALLSIGN at IP"
-    struct CClient
+    // xlxd servers that have talked to us, keyed by callsign
+    struct CServer
     {
+        CIp         Ip;
         CTimePoint  LastSeen;
-        bool        Connected;
+        bool        Connected = false;
     };
-    std::map<std::string, CClient> m_Clients;
+    std::map<std::string, CServer> m_Servers;
     CTimePoint      m_LastClientCheck;
 
     // thread

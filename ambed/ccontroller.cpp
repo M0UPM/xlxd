@@ -225,17 +225,24 @@ void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
 {
     std::string cs((const char *)Callsign);
     while ( !cs.empty() && (cs.back() == ' ' || cs.back() == '\0') ) cs.pop_back();
-    std::string key = cs + " at " + std::string((const char *)Ip);
 
-    auto it = m_Clients.find(key);
-    if ( it == m_Clients.end() )
+    // one entry per server callsign; a new address updates it (no stale entries)
+    auto it = m_Servers.find(cs);
+    if ( it == m_Servers.end() )
     {
-        std::cout << "Server " << key << " connected" << std::endl;
-        it = m_Clients.insert(std::make_pair(key, CClient())).first;
+        it = m_Servers.insert(std::make_pair(cs, CServer())).first;
+        it->second.Ip = Ip;
+        std::cout << "Server " << cs << " at " << Ip << " connected" << std::endl;
+    }
+    else if ( !(it->second.Ip == Ip) )
+    {
+        std::cout << "Server " << cs << " at " << Ip << " reconnected (was at "
+                  << it->second.Ip << ")" << std::endl;
+        it->second.Ip = Ip;
     }
     else if ( !it->second.Connected )
     {
-        std::cout << "Server " << key << " reconnected" << std::endl;
+        std::cout << "Server " << cs << " at " << Ip << " reconnected" << std::endl;
     }
     it->second.Connected = true;
     it->second.LastSeen.Now();
@@ -243,12 +250,12 @@ void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
 
 void CController::CheckClients(void)
 {
-    for ( auto &c : m_Clients )
+    for ( auto &s : m_Servers )
     {
-        if ( c.second.Connected && (c.second.LastSeen.DurationSinceNow() > CLIENT_KEEPALIVE_TIMEOUT) )
+        if ( s.second.Connected && (s.second.LastSeen.DurationSinceNow() > CLIENT_KEEPALIVE_TIMEOUT) )
         {
-            c.second.Connected = false;
-            std::cout << "Server " << c.first << " lost (no keepalive for "
+            s.second.Connected = false;
+            std::cout << "Server " << s.first << " at " << s.second.Ip << " lost (no keepalive for "
                       << CLIENT_KEEPALIVE_TIMEOUT << "s)" << std::endl;
         }
     }
