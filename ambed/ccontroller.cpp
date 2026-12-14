@@ -139,6 +139,7 @@ void CController::Task(void)
         // crack packet
         if ( IsValidOpenstreamPacket(Buffer, &Callsign, &CodecIn, &CodecOut1, &CodecOut2, &CodecOut3, &CodecOut4) )
         {
+            ClientSeen(Callsign, Ip);
             std::cout << "Stream Open from " << Callsign << " at " << Ip
                       << " CodecIn=" << (int)CodecIn
                       << " Out1=" << (int)CodecOut1
@@ -169,7 +170,8 @@ void CController::Task(void)
         }
         else if ( IsValidKeepAlivePacket(Buffer, &Callsign) )
         {
-            //std::cout << "ping - " << Callsign << std::endl;
+            // note the server (logs "connected" the first time / after it was lost)
+            ClientSeen(Callsign, Ip);
             // pong back
             EncodeKeepAlivePacket(&Buffer);
             m_Socket.Send(Buffer, Ip);
@@ -177,6 +179,13 @@ void CController::Task(void)
     }
     
     
+    // servers that stopped sending keepalives (checked once a second)
+    if ( m_LastClientCheck.DurationSinceNow() >= 1.0 )
+    {
+        CheckClients();
+        m_LastClientCheck.Now();
+    }
+
     // HandleTimout/keepalive
     bool timeout;
     do
@@ -207,6 +216,42 @@ void CController::Task(void)
             CloseStream(stream);
         }
     } while (timeout);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// xlxd server tracking
+
+void CController::ClientSeen(const CCallsign &Callsign, const CIp &Ip)
+{
+    std::string cs((const char *)Callsign);
+    while ( !cs.empty() && (cs.back() == ' ' || cs.back() == '\0') ) cs.pop_back();
+    std::string key = cs + " at " + std::string((const char *)Ip);
+
+    auto it = m_Clients.find(key);
+    if ( it == m_Clients.end() )
+    {
+        std::cout << "Server " << key << " connected" << std::endl;
+        it = m_Clients.insert(std::make_pair(key, CClient())).first;
+    }
+    else if ( !it->second.Connected )
+    {
+        std::cout << "Server " << key << " reconnected" << std::endl;
+    }
+    it->second.Connected = true;
+    it->second.LastSeen.Now();
+}
+
+void CController::CheckClients(void)
+{
+    for ( auto &c : m_Clients )
+    {
+        if ( c.second.Connected && (c.second.LastSeen.DurationSinceNow() > CLIENT_KEEPALIVE_TIMEOUT) )
+        {
+            c.second.Connected = false;
+            std::cout << "Server " << c.first << " lost (no keepalive for "
+                      << CLIENT_KEEPALIVE_TIMEOUT << "s)" << std::endl;
+        }
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
