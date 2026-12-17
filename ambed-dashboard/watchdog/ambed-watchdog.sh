@@ -20,7 +20,10 @@
 #   ambed-watchdog restart    reset the sticks and restart ambed now, then show how it came up
 #   ambed-watchdog restart --power   same, but power-cycle the sticks' USB hub (needs uhubctl)
 #   ambed-watchdog clear      forget the restart count and bad-stick history
+#   ambed-watchdog --version  show the package version and the installed ambed build
 set -u
+
+VERSION=2.4.0            # ambed-dashboard package version (dashboard, watchdog, installer)
 
 UNIT=ambed.service
 INIT_TIMEOUT=60          # seconds allowed between start and "listening"
@@ -356,6 +359,7 @@ do_status() {
     ch=$(grep -oE '([0-9]+) channels availables?' <<<"$LINES" | tail -1 | grep -oE '^[0-9]+')
     listen=$(grep -oE 'listening on [0-9.:]+' <<<"$LINES" | tail -1)
     echo "ambed.service : $STATE_$( [ "$STATE_" = active ] && echo ", up $(dur "$UP"), pid $pid")"
+    [ -r /ambed/BUILD ] && echo "ambed build   : $(sed -n 's/^commit=//p' /ambed/BUILD) ($(sed -n 's/^branch=//p' /ambed/BUILD), $(sed -n 's/^built=//p' /ambed/BUILD))"
     if [ "$STATE_" = active ]; then
         if [ -n "$listen" ]; then echo "start-up      : $listen · ${ch:-?} vocoder channels"
         else echo "start-up      : NOT listening yet — $(grep -v '^\s*$' <<<"$LINES" | tail -1)"; fi
@@ -435,13 +439,17 @@ do_clear() {
     echo "restart count and bad-stick history cleared"
 }
 
-case "${1:-check}" in
+case "${1:-help}" in
     check)   do_check ;;
     test|dry-run|--dry-run) DRY_RUN=1; do_check ;;
     status)  do_status ;;
     restart) do_restart "$@" ;;
     clear)   do_clear ;;
+    -V|--version|version)
+        echo "ambed-watchdog $VERSION"
+        [ -r /ambed/BUILD ] && sed -n 's/^\(commit\|branch\|built\)=/ambed build \1: /p' /ambed/BUILD
+        ;;
     -h|--help|help) awk '/^# From the console:/{on=1} on&&!/^#/{exit} on{sub(/^# ?/,""); print}' "$0" ;;
-    *) echo "usage: ambed-watchdog [status|check|test|restart|clear]"; exit 2 ;;
+    *) echo "usage: ambed-watchdog [status|check|test|restart|clear|--version]"; exit 2 ;;
 esac
 exit 0

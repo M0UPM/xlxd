@@ -1,9 +1,10 @@
 # ambed-dashboard (with ambed and ambed-watchdog)
 
-Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
+Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.4.0 for
 `ambed.service`, the watchdog and the ambed patches.
 
     ambed-dashboard/
+      VERSION, CHANGELOG.md the package version and what changed
       install.sh            installs ambed, the dashboard and the watchdog
       install-ambed.sh      the ambed part: download, build, install ambed.service
       uninstall.sh          removes the dashboard and the watchdog (ambed is not touched)
@@ -13,9 +14,16 @@ Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
       watchdog/             the watchdog: script, service, timer, settings, README
       ambed-patches/        source patches for other ambed checkouts (see below)
 
+## Version
+
+This is **2.4.0** (see VERSION and CHANGELOG.md). The dashboard shows it at the bottom of
+the page, `ambed-watchdog --version` and the installer print it, and the ambed build that
+was installed (commit, branch, date) is kept in /ambed/BUILD and shown in the dashboard
+header next to the AMBEd version.
+
 ## Install (on the ambed Pi)
 
-    cd ~ && unzip -o ambed-dashboard.zip && cd ambed-dashboard && sudo ./install.sh
+    cd ~ && unzip -o ambed-dashboard-2.4.0.zip && cd ambed-dashboard && sudo ./install.sh
 
 To see first what this Pi has and needs (changes nothing):  `./install.sh --check`
 
@@ -90,7 +98,8 @@ Open http://<pi-ip>:8095/. It follows the systemd journal and shows:
   soft resets, timeouts and re-opens, busy now, streams this run, still on USB or not
 - active streams with live duration, source, codec in → out and device
 - streams opened vs rejected per minute over the last 2 hours
-- Pi temperature (live, last hour), and under-voltage or throttling flags
+- Pi temperature and CPU load (live and last hour; ambed's own CPU share, load average),
+  and under-voltage or throttling flags
 - audio levels at each stage of the last tuned streams (needs TUNING_LOG=1)
 - history of streams and service runs (crashes, restarts, config changes)
 - watchdog actions (restarts, stick resets)

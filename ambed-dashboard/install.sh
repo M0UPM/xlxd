@@ -35,6 +35,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+echo "ambed-dashboard $(cat VERSION 2>/dev/null || echo '?')"
+echo
 if [ "$AMBED" = 1 ]; then
     echo "== ambed (build from GitHub)"
     # shellcheck disable=SC2086  # word splitting of the option list is intended
@@ -47,6 +49,7 @@ id ambed-dash >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/
 usermod -aG systemd-journal,video ambed-dash
 install -d /opt/ambed-dashboard
 install -m 755 ambed_dashboard.py /opt/ambed-dashboard/ambed_dashboard.py
+install -m 644 VERSION /opt/ambed-dashboard/VERSION
 install -d -m 755 /opt/ambed-dashboard/fonts
 install -m 644 fonts/*.woff2 fonts/OFL.txt /opt/ambed-dashboard/fonts/
 [ -f /etc/default/ambed-dashboard ] || install -m 644 ambed-dashboard.default /etc/default/ambed-dashboard

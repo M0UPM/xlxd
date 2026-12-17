@@ -31,7 +31,7 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 UNIT = "ambed.service"
 MAX_SERVERS = 64          # servers remembered (ambed itself keeps 32)
 
@@ -952,6 +952,11 @@ def health(s, now):
             issues.append(("warn", "Pi is at %.1f °C — at or past its throttling point" % t))
         elif t >= 70:
             issues.append(("info", "Pi is running warm: %.1f °C" % t))
+    cpus = [c for _, c in (live.get("cpus") or [])[-6:]]          # last minute
+    if len(cpus) >= 6 and min(cpus) >= 90:
+        lvl = bump("warn")
+        issues.append(("warn", "CPU has been over 90%% busy for the last minute (%.0f%% now) — "
+                               "the software vocoders (P25, M17, TETRA) may not keep up" % cpus[-1]))
     th = live.get("throttled")
     if th and th["flags"]:
         now_bits = [f for f in th["flags"] if f["bit"] < 16]
@@ -999,14 +1004,26 @@ class Live:
         self.t = 0
         self.lock = threading.Lock()
         self.temps = deque(maxlen=360)        # (ts, °C) every 10 s = last hour
+        self.cpus = deque(maxlen=360)         # (ts, % busy) every 10 s = last hour
         self.model = read_model()
+        self.cores = os.cpu_count() or 1
+        self._stat = read_cpu_stat()          # for the live % between page refreshes
+        self._ambed = None                    # (time, ambed CPU seconds)
+        self._cpu_now = None
+        self._ambed_now = None
 
     def start_sampler(self):
         def loop():
+            prev = read_cpu_stat()
             while True:
                 t = read_temp()
                 if t is not None:
                     self.temps.append((round(time.time()), t))
+                cur = read_cpu_stat()
+                pct = cpu_percent(prev, cur)
+                if pct is not None:
+                    self.cpus.append((round(time.time()), pct))
+                prev = cur
                 time.sleep(10)
         threading.Thread(target=loop, daemon=True).start()
 
@@ -1043,12 +1060,31 @@ class Live:
             info["memory"] = int(mem) if mem.isdigit() else None
             cpu = kv.get("CPUUsageNSec", "")
             info["cpu_s"] = int(cpu) / 1e9 if cpu.isdigit() else None
+            # ambed's share of the whole CPU since the last read (needs >= 1.5 s between reads)
+            if info["cpu_s"] is not None:
+                now = time.monotonic()
+                if self._ambed and now - self._ambed[0] >= 1.5 and info["cpu_s"] >= self._ambed[1]:
+                    self._ambed_now = round(100.0 * (info["cpu_s"] - self._ambed[1])
+                                            / (now - self._ambed[0]) / self.cores, 1)
+                if not self._ambed or now - self._ambed[0] >= 1.5:
+                    self._ambed = (now, info["cpu_s"])
+            info["ambed_cpu"] = self._ambed_now
         except Exception as e:
             info["error"] = str(e)
         info["usb"] = usb_ftdi()
         info["model"] = self.model
         info["temp"] = read_temp()
         info["temps"] = list(self.temps)
+        cur = read_cpu_stat()
+        pct = cpu_percent(self._stat, cur)
+        if pct is not None:
+            self._cpu_now = pct
+            self._stat = cur
+        info["cpu"] = self._cpu_now if self._cpu_now is not None else (self.cpus[-1][1] if self.cpus else None)
+        info["cpus"] = list(self.cpus)
+        info["cores"] = self.cores
+        info["load"] = read_loadavg()
+        info["build"] = read_build()
         info["throttled"] = read_throttled()
         return info
 
@@ -1066,6 +1102,45 @@ def read_model():
         with open("/proc/device-tree/model", encoding="utf-8", errors="replace") as f:
             return f.read().strip("\x00\n ")
     except OSError:
+        return None
+
+
+def read_cpu_stat():
+    """(total, idle) jiffies of all CPUs from /proc/stat."""
+    try:
+        with open("/proc/stat", encoding="utf-8", errors="replace") as f:
+            v = [int(x) for x in f.readline().split()[1:]]
+        idle = v[3] + (v[4] if len(v) > 4 else 0)          # idle + iowait
+        return sum(v[:8]), idle                               # leave out guest time (already in user)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def cpu_percent(a, b):
+    """% of the whole CPU busy between two read_cpu_stat() samples (None if too close)."""
+    if not a or not b:
+        return None
+    dt, di = b[0] - a[0], b[1] - a[1]
+    if dt <= 0:
+        return None
+    return round(max(0.0, min(100.0, 100.0 * (dt - di) / dt)), 1)
+
+
+def read_build():
+    """What install-ambed.sh wrote about the installed ambed: commit, branch, date."""
+    try:
+        with open("/ambed/BUILD", encoding="utf-8", errors="replace") as f:
+            kv = dict(l.strip().split("=", 1) for l in f if "=" in l)
+        return {k: kv[k][:80] for k in ("commit", "branch", "built", "repo", "package") if k in kv}
+    except OSError:
+        return None
+
+
+def read_loadavg():
+    try:
+        with open("/proc/loadavg", encoding="utf-8", errors="replace") as f:
+            return [float(x) for x in f.read().split()[:3]]
+    except (OSError, ValueError):
         return None
 
 
@@ -1447,8 +1522,8 @@ main{display:grid;gap:26px 18px;grid-template-columns:repeat(12,minmax(0,1fr))}
 .issue.bad .ic::before{content:"[FAIL]"}.issue.down .ic::before{content:"[DOWN]"}
 .issue.info{--x:var(--cy)}.issue.warn{--x:var(--am)}.issue.bad{--x:var(--or)}.issue.down{--x:var(--rd)}
 /* ---- KPI tiles */
-.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-@media(max-width:620px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media(max-width:620px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis .kpi:last-child:nth-child(odd){grid-column:span 2}}
 .kpi{min-width:0;border:1px dashed var(--gd);padding:8px 12px}
 .kpi .l{color:var(--muted);font-size:12.5px;letter-spacing:.04em;text-transform:uppercase}
 .kpi .l::after{content:":"}
@@ -1523,7 +1598,7 @@ svg text{fill:var(--muted);font-family:var(--mono);font-size:11px}
       <div class="hrow">
         <div>
           <div class="title">AMBEd Transcoder</div>
-          <div class="ver"><b>AMBEd</b> Version <span id="ver">—</span></div>
+          <div class="ver"><b>AMBEd</b> Version <span id="ver">—</span><span class="muted" id="build"></span></div>
           <div class="by" id="sub">ambed.service</div>
         </div>
         <div class="clock"><div class="t" id="clock">--:--:--</div><div class="d" id="cdate"></div></div>
@@ -1595,6 +1670,7 @@ function render(){
   $('badge').className='badge '+LV[h.level];$('htitle').textContent=h.title;
   $('sub').textContent=`ambed.service on ${S.host}${L.model?' · '+L.model:''}${S.mode==='file'?' · replaying log file':''}`;
   $('ver').textContent=(r&&r.version)||'—';
+  const B=L.build; $('build').textContent=B&&B.commit? ` · build ${B.commit}${B.branch?' ('+B.branch+')':''}${B.built?' '+B.built:''}` : '';
   $('upd').textContent=' · '+(S.mode==='file'?'log ends '+tfmt(S.now,true):new Date().toLocaleTimeString([], {hour12:false}));
 
   // issues
@@ -1616,9 +1692,11 @@ function render(){
     ['Crashes', S.totals.crashes, L.nrestarts!=null? `${L.nrestarts} auto-restarts now`: `restart counter ${S.totals.restart_counter}`],
     ['Pi temperature', L.temp!=null? `${tempDot(L.temp)}${L.temp.toFixed(1)}<span class="muted" style="font-size:16px"> °C</span>`:'—',
       L.temp!=null? tempSub(L) : (S.mode==='file'?'live only':'not available'), 'temp'],
+    ['CPU load', L.cpu!=null? `${cpuDot(L.cpu)}${L.cpu.toFixed(0)}<span class="muted" style="font-size:16px"> %</span>`:'—',
+      L.cpu!=null? cpuSub(L) : (S.mode==='file'?'live only':'not available'), 'cpu'],
   ];
-  $('kpis').innerHTML=k.map(([l,v,s,id])=>`<div class="kpi"${id?` id="kpi-${id}"`:''}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div>${id==='temp'?'<div id="tspark"></div>':''}</div>`).join('');
-  drawTempSpark(L);
+  $('kpis').innerHTML=k.map(([l,v,s,id])=>`<div class="kpi"${id?` id="kpi-${id}"`:''}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div>${id==='temp'?'<div id="tspark"></div>':id==='cpu'?'<div id="cspark"></div>':''}</div>`).join('');
+  drawTempSpark(L); drawCpuSpark(L);
 
   // active streams
   $('actN').textContent=S.active.length? `${S.active.length} now`:'';
@@ -1697,6 +1775,29 @@ function renderLog(){
   if(atBottom||!el.dataset.init){el.scrollTop=el.scrollHeight;el.dataset.init=1}
 }
 $('filter').oninput=()=>S&&renderLog();
+
+// ---------- CPU load
+function cpuDot(c){const col=c>=90?'var(--critical)':c>=70?'var(--warning)':'var(--good)';
+  return `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${col};margin-right:7px;vertical-align:middle"></span>`}
+function cpuSub(L){const p=[];
+  if(L.ambed_cpu!=null) p.push(`ambed ${L.ambed_cpu.toFixed(0)}%`);
+  if(L.load) p.push(`load ${L.load.map(x=>x.toFixed(2)).join(' ')}`);
+  if(L.cores) p.push(`${L.cores} cores`);
+  return p.join(' · ')}
+function drawCpuSpark(L){const el=$('cspark'); if(!el)return; const d=L.cpus||[];
+  if(d.length<2){el.innerHTML='';return}
+  const W=el.clientWidth||140, H=34, p=2, t0=d[0][0], t1=d[d.length-1][0], lo=0, hi=100;
+  const X=t=>p+(W-2*p)*(t-t0)/Math.max(1,t1-t0), Y=v=>H-p-(H-2*p)*(v-lo)/(hi-lo);
+  const pts=d.map(x=>X(x[0]).toFixed(1)+','+Y(x[1]).toFixed(1)).join(' ');
+  const last=d[d.length-1];
+  el.innerHTML=`<svg width="${W}" height="${H}" style="margin-top:4px;display:block" role="img" aria-label="CPU load, last hour"><line x1="${p}" x2="${W-p}" y1="${Y(90)}" y2="${Y(90)}" stroke="var(--warning)" stroke-dasharray="3 3" stroke-width="1" opacity=".6"/><polyline points="${pts}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round"/>
+    <circle cx="${X(last[0])}" cy="${Y(last[1])}" r="3" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>
+    <rect x="0" y="0" width="${W}" height="${H}" fill="transparent" id="csparkhit"/></svg>`;
+  $('csparkhit').onmousemove=e=>{const r=e.target.getBoundingClientRect(); const tt=t0+(t1-t0)*(e.clientX-r.left)/r.width;
+    let best=d[0]; for(const x of d) if(Math.abs(x[0]-tt)<Math.abs(best[0]-tt)) best=x;
+    showTip(e,`<b>${best[1].toFixed(0)} % CPU</b><br>${new Date(best[0]*1000).toLocaleTimeString([], {hour12:false})}`)};
+  $('csparkhit').onmouseleave=hideTip;
+}
 
 // ---------- Pi temperature
 function tempDot(t){const c=t>=80?'var(--critical)':t>=70?'var(--warning)':'var(--good)';

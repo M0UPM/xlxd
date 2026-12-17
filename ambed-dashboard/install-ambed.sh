@@ -17,6 +17,7 @@
 # and a changed ambed.service as /etc/systemd/system/ambed.service.bak.
 set -e
 
+HERE=$(cd "$(dirname "$0")" && pwd)     # this package's folder (VERSION lives here)
 REPO=https://github.com/m0glj/xlxd.git
 BRANCH=ambed-dashboard
 SRC=/usr/local/src/xlxd-m0glj
@@ -213,6 +214,15 @@ mkdir -p /ambed
 [ -f /ambed/ambed ] && cp -p /ambed/ambed /ambed/ambed.prev
 new_ini=0; [ -f /ambed/ambed.ini ] || new_ini=1
 make install >/dev/null
+pkgver=$(cat "$HERE/VERSION" 2>/dev/null || echo "?")
+cat > /ambed/BUILD <<EOB
+repo=$REPO
+branch=$BRANCH
+commit=$(git -C "$SRC" rev-parse --short HEAD)
+built=$(date '+%Y-%m-%d %H:%M')
+package=ambed-dashboard $pkgver
+EOB
+chmod 644 /ambed/BUILD
 if [ $new_ini = 1 ]; then
     sed -i "s/^LISTEN_IP=.*/LISTEN_IP=$LISTEN_IP/" /ambed/ambed.ini
     say "new /ambed/ambed.ini with LISTEN_IP=$LISTEN_IP"
