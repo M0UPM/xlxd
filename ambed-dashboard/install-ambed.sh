@@ -120,7 +120,7 @@ else
         page=https://ftdichip.com/drivers/d2xx-drivers/
         url=$(curl -fsSL -m 30 -A "Mozilla/5.0 ambed-installer" "$page" 2>/dev/null \
               | grep -oE "https://ftdichip\.com/wp-content/uploads/[0-9]{4}/[0-9]{2}/libftd2xx-linux-$arch-[0-9.]+\.tgz" \
-              | head -1)
+              | sed 's/.*-\([0-9.]*\)\.tgz$/\1 &/' | sort -V -r | head -1 | cut -d' ' -f2)   # newest version
         [ -n "$url" ] || url=$FTDI_URL
         say "downloading the FTDI D2XX library: $url"
         if curl -fsSL -m 120 -A "Mozilla/5.0 ambed-installer" -o "$tmp/ftdi.tgz" "$url" \
