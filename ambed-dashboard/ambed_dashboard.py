@@ -1547,8 +1547,8 @@ svg text{fill:var(--muted);font-family:var(--mono);font-size:11px}
 
   <section class="card c12" id="modes-card"><h2>Modes</h2><p class="desc">Every codec AMBEd transcodes, its gain settings and how often it has been used.</p><div id="modes"></div></section>
 
-  <section class="card c7" id="devices-card"><h2>Vocoder Devices <span class="n" id="devN"></span></h2><p class="desc">USB-3003 / DVstick vocoders found at start-up, how they are being used and any problems since.</p><div id="devices"></div></section>
-  <section class="card c5" id="events-card"><h2>Events</h2><p class="desc">Starts, stops, crashes and warnings.</p><div class="scroll" style="max-height:320px" id="events"></div></section>
+  <section class="card c12" id="devices-card"><h2>Vocoder Devices <span class="n" id="devN"></span></h2><p class="desc">USB-3003 / DVstick vocoders found at start-up, how they are being used and any problems since.</p><div id="devices"></div></section>
+  <section class="card c12" id="events-card"><h2>Events</h2><p class="desc">Starts, stops, crashes and warnings.</p><div class="scroll" style="max-height:320px" id="events"></div></section>
 
   <section class="card c12" id="activity"><h2>Stream Activity</h2><p class="desc">Streams opened and rejected per minute over the last 2 hours.</p>
     <div class="legend"><span><i style="background:var(--series-1)"></i>Streams opened / min</span><span><i style="background:var(--critical)"></i>Rejected / min</span></div>
