@@ -1,7 +1,7 @@
 # ambed-dashboard (with ambed and ambed-watchdog)
 
 Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
-`ambed.service`, the watchdog, an optional firewall and the ambed patches.
+`ambed.service`, the watchdog and the ambed patches.
 
     ambed-dashboard/
       install.sh            installs ambed, the dashboard and the watchdog
@@ -11,7 +11,6 @@ Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
       ambed-dashboard.service / .default
       fonts/                JetBrains Mono (SIL Open Font License, see fonts/OFL.txt)
       watchdog/             the watchdog: script, service, timer, settings, README
-      firewall/             optional nftables rules for ambed and the dashboard
       ambed-patches/        source patches for other ambed checkouts (see below)
 
 ## Install (on the ambed Pi)
@@ -148,29 +147,8 @@ streams, and the stream ports 10101+ used to accept audio from anywhere. On this
 (and with the patches below) stream ports only take audio from the xlxd server that
 opened the stream, and the server list is capped so fake keepalives can't fill memory
 or the journal. You should still only let your xlxd server reach these ports:
-
-- on the router, forward UDP 10100–10131 to the Pi only from the xlxd server's address
-  if the router can do that;
-- and/or use the firewall below on the Pi.
-
-## Firewall (optional)
-
-`firewall/ambed-firewall.nft` lets only your xlxd server(s) reach ambed's UDP ports
-(10100–10131) and only your LAN / Tailscale reach the dashboard (TCP 8095). It is a
-table of its own that drops packets for those ports only; SSH and every other service
-on the Pi are not affected. It is **not** installed by install.sh: check the addresses
-in it first (XLX247 = 172.236.8.198; LAN 192.168.0.0/24; Tailscale 100.64.0.0/10).
-
-    sudo apt install -y nftables
-    sudo install -m 644 firewall/ambed-firewall.nft /etc/ambed-firewall.nft
-    sudo nft -c -f /etc/ambed-firewall.nft          # check
-    sudo nft -f /etc/ambed-firewall.nft             # load now
-    sudo nft list table inet ambed                  # see it, with packet counters
-    # load at every boot:
-    sudo install -m 644 firewall/ambed-firewall.service /etc/systemd/system/
-    sudo systemctl daemon-reload && sudo systemctl enable --now ambed-firewall
-
-Remove: `sudo systemctl disable --now ambed-firewall` (or `sudo nft delete table inet ambed`).
+on the router, forward UDP 10100–10131 to the Pi only from the xlxd server's address
+if the router can do that.
 
 ## ambed-patches
 
