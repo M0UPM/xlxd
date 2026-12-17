@@ -11,7 +11,7 @@
 #                     an existing ambed.ini is never changed
 #   --check           only show what this Pi has and what it needs (e.g. which FTDI file)
 #   --ftdi FILE.tgz   FTDI D2XX driver archive to use; without it, and if libftd2xx is not
-#                     installed yet, it is downloaded from ftdichip.com
+#                     installed yet, the right 1.4.36 build is downloaded and checked
 #
 # Keeps: /ambed/ambed.ini (your settings). The previous binary is kept as /ambed/ambed.prev
 # and a changed ambed.service as /etc/systemd/system/ambed.service.bak.
@@ -39,18 +39,25 @@ done
 
 say()  { printf '  %s\n' "$*"; }
 
-# FTDI's name for this processor's build, and the file it comes in
-case "$(uname -m)" in
-    aarch64|arm64) arch=arm-v8 ;;      # 64-bit Pi OS / Ubuntu on Pi 3, 4, 5, Zero 2
-    armv7l|armv7*) arch=arm-v7-hf ;;   # 32-bit Pi OS on Pi 2, 3, 4
-    armv6l)        arch=arm-v6-hf ;;   # Pi 1, Zero (32-bit)
-    x86_64)        arch=x86_64 ;;
-    i?86)          arch=x86_32 ;;
-    *)             arch=$(uname -m) ;;
-esac
-FTDI_FILE="libftd2xx-linux-$arch-<version>.tgz"
+# The FTDI D2XX driver for the hardware ambed runs on: FTDI's build name, the exact
+# download and its SHA-256 (checked against what FTDI publishes, 1.4.36, Sept 2026).
+FTDI_VER=1.4.36
+FTDI_BASE=https://ftdichip.com/wp-content/uploads/2026/09
 FTDI_PAGE=https://ftdichip.com/drivers/d2xx-drivers/
-FTDI_URL="https://ftdichip.com/wp-content/uploads/2026/09/libftd2xx-linux-$arch-1.4.36.tgz"   # last known
+case "$(uname -m)" in
+    aarch64|arm64) arch=arm-v8                     # 64-bit Pi OS / Ubuntu: Pi 3, 4, 5, Zero 2
+                   FTDI_SHA=868e80b1dffccb6ec82faacf4575e80c71309f630b4db106c736c642beb9512f ;;
+    armv7l|armv7*) arch=arm-v7-hf                  # 32-bit Pi OS: Pi 2, 3, 4
+                   FTDI_SHA=49790361b78147c2365f4ef59397cc24adb272d15bf0aabbb1c025f402e7bcc6 ;;
+    armv6l)        arch=arm-v6-hf                  # Pi 1, Zero (32-bit)
+                   FTDI_SHA=8ceb6bb701480d35eb4d118e08616ddbfeef4d821d32408bdbdb6a94bb9b5182 ;;
+    x86_64|amd64)  arch=x86_64                     # PC / VM
+                   FTDI_SHA=fa389c6f631091f9721f5303fea88863f4eec77a0dd9affac6e0be1fc7924ab1 ;;
+    *)             arch=""; FTDI_SHA="" ;;
+esac
+FTDI_FILE="libftd2xx-linux-$arch-$FTDI_VER.tgz"
+FTDI_URL="$FTDI_BASE/$FTDI_FILE"
+sha_ok() { [ -n "$FTDI_SHA" ] && [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$FTDI_SHA" ]; }
 have_ftdi() { [ -e /usr/local/lib/libftd2xx.so ] || ldconfig -p 2>/dev/null | grep -q 'libftd2xx\.so '; }
 
 # shellcheck disable=SC2015,SC1091  # say() always succeeds; os-release is optional
@@ -59,11 +66,14 @@ if [ "$CHECK" = 1 ]; then
     if have_ftdi; then
         say "FTDI D2XX library : installed ($(find /usr/local/lib -maxdepth 1 -name 'libftd2xx.so.*' 2>/dev/null | head -1 | sed 's#.*/##'))"
     else
-        say "FTDI D2XX library : NOT installed. This Pi needs the '$arch' build:"
-        say "                    $FTDI_FILE   (e.g. libftd2xx-linux-$arch-1.4.36.tgz)"
-        say "                    $FTDI_URL"
-        say "                    (newer versions: $FTDI_PAGE)"
-        say "                    The installer downloads it; or put it in ~ or in this folder."
+        if [ -n "$arch" ]; then
+            say "FTDI D2XX library : NOT installed. This Pi ($(uname -m)) needs:"
+            say "                    $FTDI_FILE"
+            say "                    $FTDI_URL"
+            say "                    The installer downloads and checks it; or put it in ~ or in this folder."
+        else
+            say "FTDI D2XX library : NOT installed, and FTDI has no build here for $(uname -m)"
+        fi
     fi
     for c in git make g++ curl uhubctl; do
         command -v "$c" >/dev/null 2>&1 && say "$(printf '%-18s' "$c") : ok" || say "$(printf '%-18s' "$c") : missing (the installer adds it with apt)"
@@ -103,39 +113,36 @@ fi
 if have_ftdi; then
     say "FTDI D2XX library: installed ($(find /usr/local/lib -maxdepth 1 -name 'libftd2xx.so.*' 2>/dev/null | head -1 | sed 's#.*/##'))"
 else
+    [ -n "$arch" ] || fail "FTDI has no D2XX driver for this processor ($(uname -m)); ambed can't run here.
+  (Supported: aarch64 / armv7l / armv6l Raspberry Pi, x86_64.)"
     say "FTDI D2XX library not installed; this Pi ($(uname -m)) needs $FTDI_FILE"
     tmp=$(mktemp -d)
-    # 1. an archive you gave with --ftdi, or one already in your home folder
+    # 1. a file you gave with --ftdi, or this exact file already in this folder or your home
     if [ -z "$FTDI_TGZ" ]; then
         home=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
         for d in . .. "$home" "$home/Downloads" /root; do
-            for f in "$d"/libftd2xx-linux-"$arch"-*.tgz; do
-                [ -f "$f" ] && { FTDI_TGZ=$f; break 2; }
-            done
+            [ -f "$d/$FTDI_FILE" ] && { FTDI_TGZ=$d/$FTDI_FILE; break; }
         done
+        if [ -n "$FTDI_TGZ" ] && ! sha_ok "$FTDI_TGZ"; then
+            say "$FTDI_TGZ is not FTDI's original $FTDI_FILE (checksum differs); downloading a fresh copy"
+            FTDI_TGZ=""
+        fi
     fi
-    # 2. otherwise download it from FTDI: the newest link on their D2XX page for this
-    #    processor, or the last known one if the page can't be read
-    if [ -z "$FTDI_TGZ" ] && command -v curl >/dev/null 2>&1; then
-        page=https://ftdichip.com/drivers/d2xx-drivers/
-        url=$(curl -fsSL -m 30 -A "Mozilla/5.0 ambed-installer" "$page" 2>/dev/null \
-              | grep -oE "https://ftdichip\.com/wp-content/uploads/[0-9]{4}/[0-9]{2}/libftd2xx-linux-$arch-[0-9.]+\.tgz" \
-              | sed 's/.*-\([0-9.]*\)\.tgz$/\1 &/' | sort -V -r | head -1 | cut -d' ' -f2)   # newest version
-        [ -n "$url" ] || url=$FTDI_URL
-        say "downloading the FTDI D2XX library: $url"
-        if curl -fsSL -m 120 -A "Mozilla/5.0 ambed-installer" -o "$tmp/ftdi.tgz" "$url" \
-           && tar -tzf "$tmp/ftdi.tgz" >/dev/null 2>&1; then
-            FTDI_TGZ=$tmp/ftdi.tgz
+    # 2. otherwise download exactly that file from FTDI and check it
+    if [ -z "$FTDI_TGZ" ]; then
+        say "downloading $FTDI_URL"
+        if curl -fsSL -m 120 -A "Mozilla/5.0 ambed-installer" -o "$tmp/$FTDI_FILE" "$FTDI_URL" && sha_ok "$tmp/$FTDI_FILE"; then
+            FTDI_TGZ=$tmp/$FTDI_FILE
+            say "download checked (SHA-256 matches FTDI's $FTDI_VER release)"
         else
-            say "download failed"
+            say "download failed, or it isn't FTDI's file (checksum differs)"
         fi
     fi
     { [ -n "$FTDI_TGZ" ] && [ -f "$FTDI_TGZ" ]; } || { rm -rf "$tmp"; fail "the FTDI D2XX library (libftd2xx) is not installed and could not be downloaded.
-  This Pi ($(uname -m)) needs:  $FTDI_FILE   (e.g. libftd2xx-linux-$arch-1.4.36.tgz)
-  Download it:      wget $FTDI_URL
-  (or a newer one from $FTDI_PAGE)
-  put it in your home folder or this folder and run the installer again
-  (or give it with --ftdi /path/to/the-file.tgz)."; }
+  This Pi ($(uname -m)) needs:  $FTDI_FILE
+  Download it on any computer:   $FTDI_URL
+  (FTDI's page: $FTDI_PAGE)
+  put it in your home folder or this folder and run the installer again."; }
     say "installing FTDI D2XX library from $(basename "$FTDI_TGZ")"
     mkdir -p "$tmp/x"
     tar -xzf "$FTDI_TGZ" -C "$tmp/x" || { rm -rf "$tmp"; fail "could not unpack $FTDI_TGZ"; }

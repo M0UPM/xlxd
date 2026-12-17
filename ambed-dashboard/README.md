@@ -19,8 +19,9 @@ Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
 
 To see first what this Pi has and needs (changes nothing):  `./install.sh --check`
 
-**The one file you may need: the FTDI D2XX driver.** The installer downloads it, or
-uses the one in your home folder or this folder. Which one depends on the Pi's system
+**The one file you may need: the FTDI D2XX driver 1.4.36.** The installer downloads
+the right one for the Pi and checks its SHA-256 against FTDI's release, or uses the
+same file from your home folder or this folder. Which one depends on the Pi's system
 (`uname -m`):
 
 | `uname -m` | System | File (from https://ftdichip.com/drivers/d2xx-drivers/) |
@@ -37,9 +38,8 @@ This does, in order:
 1. **ambed** (`install-ambed.sh`)
    - installs git, build tools and curl if they are missing
    - installs the FTDI D2XX library (libftd2xx) if it isn't there yet: it uses a
-     `libftd2xx-linux-<arch>-*.tgz` in your home folder if you have one, otherwise it
-     downloads the newest one for this Pi from https://ftdichip.com/drivers/d2xx-drivers/
-     (arm-v8 on a 64-bit Pi OS / Ubuntu, arm-v7-hf on 32-bit)
+     the 1.4.36 file for this Pi (table above) from your home folder if it's there,
+     otherwise it downloads it from FTDI; either way the SHA-256 must match FTDI's release
    - stops the kernel's ftdi_sio driver from taking the sticks
      (/etc/modprobe.d/ambed-no-ftdi_sio.conf)
    - downloads the `ambed-dashboard` branch of github.com/m0glj/xlxd to
