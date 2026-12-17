@@ -18,6 +18,21 @@ Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
 
     cd ~ && unzip -o ambed-dashboard.zip && cd ambed-dashboard && sudo ./install.sh
 
+To see first what this Pi has and needs (changes nothing):  `./install.sh --check`
+
+**The one file you may need: the FTDI D2XX driver.** The installer downloads it, or
+uses the one in your home folder or this folder. Which one depends on the Pi's system
+(`uname -m`):
+
+| `uname -m` | System | File (from https://ftdichip.com/drivers/d2xx-drivers/) |
+|---|---|---|
+| aarch64 | 64-bit Pi OS / Ubuntu (Pi 3, 4, 5, Zero 2) | `libftd2xx-linux-arm-v8-1.4.36.tgz` |
+| armv7l  | 32-bit Pi OS (Pi 2, 3, 4) | `libftd2xx-linux-arm-v7-hf-1.4.36.tgz` |
+| armv6l  | Pi 1, Zero (32-bit) | `libftd2xx-linux-arm-v6-hf-1.4.36.tgz` |
+| x86_64  | PC / VM | `libftd2xx-linux-x86_64-1.4.36.tgz` |
+
+Not needed at all if the Pi already has it (`ls /usr/local/lib/libftd2xx*`).
+
 This does, in order:
 
 1. **ambed** (`install-ambed.sh`)
@@ -46,6 +61,7 @@ Options:
     sudo ./install.sh --listen-ip 192.168.0.35   LISTEN_IP for a new ambed.ini
     sudo ./install.sh --branch brew-tetra        build another branch
     sudo ./install.sh --ftdi ~/libftd2xx-linux-arm-v8-1.4.36.tgz   use this FTDI archive
+    ./install.sh --check                  show what this Pi has and needs, change nothing
 
 Rebuild ambed only (e.g. after new commits on GitHub):  `sudo ./install-ambed.sh`
 Go back to the previous ambed build:

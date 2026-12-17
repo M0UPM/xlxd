@@ -9,6 +9,7 @@
 #   --src DIR         where the source is kept        (default: /usr/local/src/xlxd-m0glj)
 #   --listen-ip IP    LISTEN_IP for a NEW /ambed/ambed.ini (default 0.0.0.0);
 #                     an existing ambed.ini is never changed
+#   --check           only show what this Pi has and what it needs (e.g. which FTDI file)
 #   --ftdi FILE.tgz   FTDI D2XX driver archive to use; without it, and if libftd2xx is not
 #                     installed yet, it is downloaded from ftdichip.com
 #
@@ -21,6 +22,7 @@ BRANCH=ambed-dashboard
 SRC=/usr/local/src/xlxd-m0glj
 LISTEN_IP=0.0.0.0
 FTDI_TGZ=
+CHECK=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -29,13 +31,52 @@ while [ $# -gt 0 ]; do
         --src)       SRC=$2; shift 2 ;;
         --listen-ip) LISTEN_IP=$2; shift 2 ;;
         --ftdi)      FTDI_TGZ=$2; shift 2 ;;
+        --check)     CHECK=1; shift ;;
         -h|--help)   sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (see --help)"; exit 1 ;;
     esac
 done
 
-[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 say()  { printf '  %s\n' "$*"; }
+
+# FTDI's name for this processor's build, and the file it comes in
+case "$(uname -m)" in
+    aarch64|arm64) arch=arm-v8 ;;      # 64-bit Pi OS / Ubuntu on Pi 3, 4, 5, Zero 2
+    armv7l|armv7*) arch=arm-v7-hf ;;   # 32-bit Pi OS on Pi 2, 3, 4
+    armv6l)        arch=arm-v6-hf ;;   # Pi 1, Zero (32-bit)
+    x86_64)        arch=x86_64 ;;
+    i?86)          arch=x86_32 ;;
+    *)             arch=$(uname -m) ;;
+esac
+FTDI_FILE="libftd2xx-linux-$arch-<version>.tgz"
+FTDI_PAGE=https://ftdichip.com/drivers/d2xx-drivers/
+have_ftdi() { [ -e /usr/local/lib/libftd2xx.so ] || ldconfig -p 2>/dev/null | grep -q 'libftd2xx\.so '; }
+
+# shellcheck disable=SC2015,SC1091  # say() always succeeds; os-release is optional
+if [ "$CHECK" = 1 ]; then
+    echo "This Pi: $(tr -d '\0' 2>/dev/null < /proc/device-tree/model || uname -n), $(uname -m), $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Linux}")"
+    if have_ftdi; then
+        say "FTDI D2XX library : installed ($(find /usr/local/lib -maxdepth 1 -name 'libftd2xx.so.*' 2>/dev/null | head -1 | sed 's#.*/##'))"
+    else
+        say "FTDI D2XX library : NOT installed. This Pi needs the '$arch' build:"
+        say "                    $FTDI_FILE   (e.g. libftd2xx-linux-$arch-1.4.36.tgz)"
+        say "                    from $FTDI_PAGE"
+        say "                    The installer downloads it; or put it in ~ or in this folder."
+    fi
+    for c in git make g++ curl; do
+        command -v "$c" >/dev/null 2>&1 && say "$(printf '%-18s' "$c") : ok" || say "$(printf '%-18s' "$c") : missing (the installer adds it with apt)"
+    done
+    [ -f /etc/modprobe.d/ambed-no-ftdi_sio.conf ] && say "ftdi_sio blacklist : in place" || say "ftdi_sio blacklist : not yet (the installer adds it)"
+    lsmod 2>/dev/null | grep -q '^ftdi_sio ' && say "ftdi_sio           : LOADED now (the installer unloads it)"
+    [ -x /ambed/ambed ] && say "ambed              : installed in /ambed" || say "ambed              : not installed yet"
+    [ -f /ambed/ambed.ini ] && say "ambed.ini          : $(grep -m1 '^LISTEN_IP=' /ambed/ambed.ini) (kept)" || say "ambed.ini          : will be created with LISTEN_IP=$LISTEN_IP"
+    systemctl is-active --quiet ambed 2>/dev/null && say "ambed.service      : running" || say "ambed.service      : not running"
+    [ -d "$SRC/.git" ] && say "source             : $SRC ($(git -C "$SRC" log -1 --format=%h 2>/dev/null))" || say "source             : will be downloaded to $SRC"
+    git ls-remote --exit-code "$REPO" "refs/heads/$BRANCH" >/dev/null 2>&1 && say "GitHub             : $REPO ($BRANCH) reachable" || say "GitHub             : can't reach $REPO ($BRANCH)"
+    exit 0
+fi
+
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 fail() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
 
 case "$BRANCH" in *[!A-Za-z0-9._/-]*|-*|"") fail "bad branch name: $BRANCH" ;; esac
@@ -57,19 +98,10 @@ if [ -n "$need" ]; then
 fi
 
 # ------------------------------------------------------------------ FTDI D2XX library
-have_ftdi() { [ -e /usr/local/lib/libftd2xx.so ] || ldconfig -p 2>/dev/null | grep -q 'libftd2xx\.so '; }
 if have_ftdi; then
     say "FTDI D2XX library: installed ($(find /usr/local/lib -maxdepth 1 -name 'libftd2xx.so.*' 2>/dev/null | head -1 | sed 's#.*/##'))"
 else
-    # FTDI's name for this processor's build
-    case "$(uname -m)" in
-        aarch64|arm64) arch=arm-v8 ;;
-        armv7l|armv7*) arch=arm-v7-hf ;;
-        armv6l)        arch=arm-v6-hf ;;
-        x86_64)        arch=x86_64 ;;
-        i?86)          arch=x86_32 ;;
-        *)             arch=$(uname -m) ;;
-    esac
+    say "FTDI D2XX library not installed; this Pi ($(uname -m)) needs $FTDI_FILE"
     tmp=$(mktemp -d)
     # 1. an archive you gave with --ftdi, or one already in your home folder
     if [ -z "$FTDI_TGZ" ]; then
@@ -97,10 +129,10 @@ else
         fi
     fi
     { [ -n "$FTDI_TGZ" ] && [ -f "$FTDI_TGZ" ]; } || { rm -rf "$tmp"; fail "the FTDI D2XX library (libftd2xx) is not installed and could not be downloaded.
-  Download the Linux D2XX driver for this Pi ($(uname -m): the '$arch' build) from
-      https://ftdichip.com/drivers/d2xx-drivers/
-  put the .tgz in your home folder and run the installer again
-  (or give it with --ftdi /path/to/libftd2xx-linux-$arch-....tgz)."; }
+  This Pi ($(uname -m)) needs:  $FTDI_FILE   (e.g. libftd2xx-linux-$arch-1.4.36.tgz)
+  Download it from  $FTDI_PAGE
+  put it in your home folder or this folder and run the installer again
+  (or give it with --ftdi /path/to/the-file.tgz)."; }
     say "installing FTDI D2XX library from $(basename "$FTDI_TGZ")"
     mkdir -p "$tmp/x"
     tar -xzf "$FTDI_TGZ" -C "$tmp/x" || { rm -rf "$tmp"; fail "could not unpack $FTDI_TGZ"; }
