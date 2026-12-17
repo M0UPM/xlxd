@@ -23,6 +23,8 @@ First release built and tested as a complete install.
 - ambed: fixes included in the source (ACELP name, clean stop, sticks closed on exit,
   config reload, Restart=on-failure)
 - Optional firewall removed
+- Dashboard opens under any host name by default (e.g. a DynDNS name); the host-name
+  check from 2.3.0 is now opt-in with `AMBED_DASH_HOSTS`
 
 ## 2.3.0 (2026-12-14)
 

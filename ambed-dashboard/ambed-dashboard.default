@@ -9,12 +9,11 @@ AMBED_DASH_UNIT=ambed.service
 # journal lines to read back at start-up
 AMBED_DASH_BACKLOG=20000
 
-# Host names the dashboard answers to, besides IP addresses, localhost and this
-# Pi's own name (and name.local). Add any DNS / Tailscale / proxy name you open it
-# with, separated by spaces. Other names get "421 unknown host name"; this stops a
-# web page on another site from reading the dashboard through your browser.
-# * = answer to any name.
-#AMBED_DASH_HOSTS="ambed.example.net raspberrypi.tailnet-name.ts.net"
+# Host names the dashboard answers to. By default it answers to any name (IP address,
+# the Pi's name, a DynDNS name such as arasc.synology.me ...). To restrict it, list the
+# names you use, separated by spaces; IP addresses, localhost and the Pi's own name always
+# work, other names then get "421 unknown host name".
+#AMBED_DASH_HOSTS="arasc.synology.me raspberrypi.tailnet-name.ts.net"
 
 # Optional login (HTTP basic auth). Set both. Make the hash with:
 #   printf '%s' 'your-password' | sha256sum

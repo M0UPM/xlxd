@@ -134,11 +134,10 @@ loads nothing from other sites (the font is served by the dashboard), sends a st
 Content-Security-Policy, refuses to be framed, and escapes everything that comes from
 the log. Slow or idle connections are dropped after 20 s.
 
-- **Host names.** It answers to IP addresses, localhost and the Pi's own name. If you
-  open it by another name (DNS, Tailscale, a reverse proxy), add that name to
-  `AMBED_DASH_HOSTS` in /etc/default/ambed-dashboard; other names get
-  "421 unknown host name". This stops a web page on another site from reading the
-  dashboard through your browser (DNS rebinding).
+- **Host names.** By default it opens under any name: its IP address, the Pi's name or a
+  DynDNS name. To restrict it, list the names you use in `AMBED_DASH_HOSTS` in
+  /etc/default/ambed-dashboard; other names then get "421 unknown host name". That stops a
+  web page on another site from reading the dashboard through your browser (DNS rebinding).
 - **Login (optional).** Set `AMBED_DASH_USER` and `AMBED_DASH_PASSWORD_SHA256`
   (make the hash with `printf '%s' 'password' | sha256sum`). This is HTTP basic auth over
   plain http: fine on your LAN or Tailscale, but use an https reverse proxy before you

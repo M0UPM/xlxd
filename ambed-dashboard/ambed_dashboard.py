@@ -1426,7 +1426,8 @@ def main():
         if not (user and re.fullmatch(r"[0-9a-f]{64}", pwh)):
             sys.exit("AMBED_DASH_USER and AMBED_DASH_PASSWORD_SHA256 (64 hex digits) must both be set")
         auth = (user, pwh)
-    hosts = allowed_hosts(os.environ.get("AMBED_DASH_HOSTS", ""))
+    # default "*": answer to any host name. List names to restrict it (DNS-rebinding guard).
+    hosts = allowed_hosts(os.environ.get("AMBED_DASH_HOSTS", "*").strip() or "*")
 
     ThreadingHTTPServer.daemon_threads = True
     srv = ThreadingHTTPServer((a.listen, a.port), make_handler(state, live, hosts, auth))
