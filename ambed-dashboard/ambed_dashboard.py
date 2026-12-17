@@ -1402,7 +1402,6 @@ b{color:var(--gb);font-weight:700}
 .side nav a::before{content:counter(fk,decimal-leading-zero) " ";color:var(--gd);width:2.4em;display:inline-block}
 .side nav a:hover{background:var(--g);color:#000;text-shadow:none}
 .side nav a:hover::before{color:#000}
-.side .eof{border-top:1px dashed var(--gd);margin:8px 14px 0;padding-top:6px;color:var(--gd);font-size:12px}
 .mnav{display:none}
 /* ---- header */
 .hrow{display:flex;justify-content:space-between;align-items:flex-end;gap:18px;flex-wrap:wrap;padding:0 0 4px}
@@ -1518,7 +1517,6 @@ svg text{fill:var(--muted);font-family:var(--mono);font-size:11px}
       <a href="#overview">Status</a><a href="#servers-card">Servers</a><a href="#streams">Streams</a><a href="#modes-card">Modes</a><a href="#devices-card">Devices</a><a href="#events-card">Events</a>
       <a href="#activity">Activity</a><a href="#audio">Audio</a><a href="#history-card">History</a><a href="#runs-card">Runs</a><a href="#config-card">Config</a><a href="#journal">Journal</a>
     </nav>
-    <div class="eof">EOF</div>
   </aside>
   <div class="content">
     <header class="hdr">
