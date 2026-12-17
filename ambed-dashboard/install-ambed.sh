@@ -65,7 +65,7 @@ if [ "$CHECK" = 1 ]; then
         say "                    (newer versions: $FTDI_PAGE)"
         say "                    The installer downloads it; or put it in ~ or in this folder."
     fi
-    for c in git make g++ curl; do
+    for c in git make g++ curl uhubctl; do
         command -v "$c" >/dev/null 2>&1 && say "$(printf '%-18s' "$c") : ok" || say "$(printf '%-18s' "$c") : missing (the installer adds it with apt)"
     done
     [ -f /etc/modprobe.d/ambed-no-ftdi_sio.conf ] && say "ftdi_sio blacklist : in place" || say "ftdi_sio blacklist : not yet (the installer adds it)"

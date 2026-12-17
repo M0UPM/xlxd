@@ -52,7 +52,8 @@ This does, in order:
      (change with `--listen-ip`). A changed ambed.service is kept as
      /etc/systemd/system/ambed.service.bak
 2. **dashboard** on port 8095
-3. **watchdog** (checks ambed every minute)
+3. **watchdog** (checks ambed every minute), and **uhubctl** with apt if it's missing, so
+   the watchdog can power-cycle the USB hub when a stick is stuck
 
 Options:
 
@@ -68,7 +69,6 @@ Go back to the previous ambed build:
 
     sudo cp /ambed/ambed.prev /ambed/ambed && sudo systemctl restart ambed
 
-Optional, so the watchdog can power-cycle stuck sticks:  `sudo apt install -y uhubctl`
 
 Reinstalling keeps /ambed/ambed.ini, /etc/default/ambed-dashboard and
 /etc/default/ambed-watchdog.

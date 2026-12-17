@@ -14,7 +14,7 @@ Before restarting it resets the FTDI sticks, switches back on any FTDI device le
 and unloads ftdi_sio again. The reset steps up when the first one doesn't work:
 1. USB port reset of each stick (each reset limited to RESET_TIMEOUT seconds)
 2. if the next check still finds a problem: power-cycle the USB hub the sticks hang off
-   (uhubctl — install with: sudo apt install uhubctl; the hub is found automatically)
+   (uhubctl — installed by install.sh; the hub is found automatically)
 3. optional, off by default: REBOOT_LAST_RESORT=1 reboots the Pi when the restart limit is used up
 ambed is always started again, even if a reset fails or you press Ctrl-C during it. Limits:
 - at most MAX_RESTARTS restarts per WINDOW (4 per hour), then it logs that it has given up
