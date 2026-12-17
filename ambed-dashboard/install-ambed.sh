@@ -50,6 +50,7 @@ case "$(uname -m)" in
 esac
 FTDI_FILE="libftd2xx-linux-$arch-<version>.tgz"
 FTDI_PAGE=https://ftdichip.com/drivers/d2xx-drivers/
+FTDI_URL="https://ftdichip.com/wp-content/uploads/2026/09/libftd2xx-linux-$arch-1.4.36.tgz"   # last known
 have_ftdi() { [ -e /usr/local/lib/libftd2xx.so ] || ldconfig -p 2>/dev/null | grep -q 'libftd2xx\.so '; }
 
 # shellcheck disable=SC2015,SC1091  # say() always succeeds; os-release is optional
@@ -60,7 +61,8 @@ if [ "$CHECK" = 1 ]; then
     else
         say "FTDI D2XX library : NOT installed. This Pi needs the '$arch' build:"
         say "                    $FTDI_FILE   (e.g. libftd2xx-linux-$arch-1.4.36.tgz)"
-        say "                    from $FTDI_PAGE"
+        say "                    $FTDI_URL"
+        say "                    (newer versions: $FTDI_PAGE)"
         say "                    The installer downloads it; or put it in ~ or in this folder."
     fi
     for c in git make g++ curl; do
@@ -119,7 +121,7 @@ else
         url=$(curl -fsSL -m 30 -A "Mozilla/5.0 ambed-installer" "$page" 2>/dev/null \
               | grep -oE "https://ftdichip\.com/wp-content/uploads/[0-9]{4}/[0-9]{2}/libftd2xx-linux-$arch-[0-9.]+\.tgz" \
               | head -1)
-        [ -n "$url" ] || url="https://ftdichip.com/wp-content/uploads/2026/09/libftd2xx-linux-$arch-1.4.36.tgz"
+        [ -n "$url" ] || url=$FTDI_URL
         say "downloading the FTDI D2XX library: $url"
         if curl -fsSL -m 120 -A "Mozilla/5.0 ambed-installer" -o "$tmp/ftdi.tgz" "$url" \
            && tar -tzf "$tmp/ftdi.tgz" >/dev/null 2>&1; then
@@ -130,7 +132,8 @@ else
     fi
     { [ -n "$FTDI_TGZ" ] && [ -f "$FTDI_TGZ" ]; } || { rm -rf "$tmp"; fail "the FTDI D2XX library (libftd2xx) is not installed and could not be downloaded.
   This Pi ($(uname -m)) needs:  $FTDI_FILE   (e.g. libftd2xx-linux-$arch-1.4.36.tgz)
-  Download it from  $FTDI_PAGE
+  Download it:      wget $FTDI_URL
+  (or a newer one from $FTDI_PAGE)
   put it in your home folder or this folder and run the installer again
   (or give it with --ftdi /path/to/the-file.tgz)."; }
     say "installing FTDI D2XX library from $(basename "$FTDI_TGZ")"
