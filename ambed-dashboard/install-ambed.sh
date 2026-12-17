@@ -1,0 +1,201 @@
+#!/bin/sh
+# Builds ambed from github.com/m0glj/xlxd and installs it as ambed.service.
+# Normally run by install.sh; can be run on its own:
+#
+#   sudo ./install-ambed.sh [--branch B] [--repo URL] [--src DIR] [--listen-ip IP] [--ftdi FILE.tgz]
+#
+#   --branch B        branch to build                 (default: ambed-dashboard)
+#   --repo URL        git repository                  (default: https://github.com/m0glj/xlxd.git)
+#   --src DIR         where the source is kept        (default: /usr/local/src/xlxd-m0glj)
+#   --listen-ip IP    LISTEN_IP for a NEW /ambed/ambed.ini (default 0.0.0.0);
+#                     an existing ambed.ini is never changed
+#   --ftdi FILE.tgz   FTDI D2XX driver archive to use; without it, and if libftd2xx is not
+#                     installed yet, it is downloaded from ftdichip.com
+#
+# Keeps: /ambed/ambed.ini (your settings). The previous binary is kept as /ambed/ambed.prev
+# and a changed ambed.service as /etc/systemd/system/ambed.service.bak.
+set -e
+
+REPO=https://github.com/m0glj/xlxd.git
+BRANCH=ambed-dashboard
+SRC=/usr/local/src/xlxd-m0glj
+LISTEN_IP=0.0.0.0
+FTDI_TGZ=
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --branch)    BRANCH=$2; shift 2 ;;
+        --repo)      REPO=$2; shift 2 ;;
+        --src)       SRC=$2; shift 2 ;;
+        --listen-ip) LISTEN_IP=$2; shift 2 ;;
+        --ftdi)      FTDI_TGZ=$2; shift 2 ;;
+        -h|--help)   sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option: $1 (see --help)"; exit 1 ;;
+    esac
+done
+
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+say()  { printf '  %s\n' "$*"; }
+fail() { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
+
+case "$BRANCH" in *[!A-Za-z0-9._/-]*|-*|"") fail "bad branch name: $BRANCH" ;; esac
+case "$LISTEN_IP" in *[!0-9.]*|"") fail "--listen-ip must be an IPv4 address, e.g. 0.0.0.0" ;; esac
+
+# ------------------------------------------------------------------ build tools
+need=""
+command -v curl >/dev/null 2>&1 || need="$need curl"
+command -v git  >/dev/null 2>&1 || need="$need git"
+command -v make >/dev/null 2>&1 || need="$need make"
+command -v g++  >/dev/null 2>&1 || need="$need g++"
+command -v gcc  >/dev/null 2>&1 || need="$need gcc"
+if [ -n "$need" ]; then
+    say "installing build tools:$need"
+    command -v apt-get >/dev/null 2>&1 || fail "please install:$need"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git build-essential ca-certificates curl >/dev/null \
+        || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git build-essential ca-certificates curl >/dev/null; } \
+        || fail "could not install git / build-essential"
+fi
+
+# ------------------------------------------------------------------ FTDI D2XX library
+have_ftdi() { [ -e /usr/local/lib/libftd2xx.so ] || ldconfig -p 2>/dev/null | grep -q 'libftd2xx\.so '; }
+if have_ftdi; then
+    say "FTDI D2XX library: installed ($(find /usr/local/lib -maxdepth 1 -name 'libftd2xx.so.*' 2>/dev/null | head -1 | sed 's#.*/##'))"
+else
+    # FTDI's name for this processor's build
+    case "$(uname -m)" in
+        aarch64|arm64) arch=arm-v8 ;;
+        armv7l|armv7*) arch=arm-v7-hf ;;
+        armv6l)        arch=arm-v6-hf ;;
+        x86_64)        arch=x86_64 ;;
+        i?86)          arch=x86_32 ;;
+        *)             arch=$(uname -m) ;;
+    esac
+    tmp=$(mktemp -d)
+    # 1. an archive you gave with --ftdi, or one already in your home folder
+    if [ -z "$FTDI_TGZ" ]; then
+        home=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
+        for d in . .. "$home" "$home/Downloads" /root; do
+            for f in "$d"/libftd2xx-linux-"$arch"-*.tgz; do
+                [ -f "$f" ] && { FTDI_TGZ=$f; break 2; }
+            done
+        done
+    fi
+    # 2. otherwise download it from FTDI: the newest link on their D2XX page for this
+    #    processor, or the last known one if the page can't be read
+    if [ -z "$FTDI_TGZ" ] && command -v curl >/dev/null 2>&1; then
+        page=https://ftdichip.com/drivers/d2xx-drivers/
+        url=$(curl -fsSL -m 30 -A "Mozilla/5.0 ambed-installer" "$page" 2>/dev/null \
+              | grep -oE "https://ftdichip\.com/wp-content/uploads/[0-9]{4}/[0-9]{2}/libftd2xx-linux-$arch-[0-9.]+\.tgz" \
+              | head -1)
+        [ -n "$url" ] || url="https://ftdichip.com/wp-content/uploads/2026/09/libftd2xx-linux-$arch-1.4.36.tgz"
+        say "downloading the FTDI D2XX library: $url"
+        if curl -fsSL -m 120 -A "Mozilla/5.0 ambed-installer" -o "$tmp/ftdi.tgz" "$url" \
+           && tar -tzf "$tmp/ftdi.tgz" >/dev/null 2>&1; then
+            FTDI_TGZ=$tmp/ftdi.tgz
+        else
+            say "download failed"
+        fi
+    fi
+    { [ -n "$FTDI_TGZ" ] && [ -f "$FTDI_TGZ" ]; } || { rm -rf "$tmp"; fail "the FTDI D2XX library (libftd2xx) is not installed and could not be downloaded.
+  Download the Linux D2XX driver for this Pi ($(uname -m): the '$arch' build) from
+      https://ftdichip.com/drivers/d2xx-drivers/
+  put the .tgz in your home folder and run the installer again
+  (or give it with --ftdi /path/to/libftd2xx-linux-$arch-....tgz)."; }
+    say "installing FTDI D2XX library from $(basename "$FTDI_TGZ")"
+    mkdir -p "$tmp/x"
+    tar -xzf "$FTDI_TGZ" -C "$tmp/x" || { rm -rf "$tmp"; fail "could not unpack $FTDI_TGZ"; }
+    so=$(find "$tmp/x" -type f -name 'libftd2xx.so.*' | head -1)
+    [ -n "$so" ] || { rm -rf "$tmp"; fail "no libftd2xx.so.* inside $FTDI_TGZ"; }
+    install -m 755 "$so" /usr/local/lib/
+    ln -sf "$(basename "$so")" /usr/local/lib/libftd2xx.so
+    for h in ftd2xx.h WinTypes.h; do
+        f=$(find "$tmp/x" -name "$h" | head -1); [ -n "$f" ] && install -m 644 "$f" /usr/local/include/
+    done
+    rm -rf "$tmp"
+    ldconfig
+    have_ftdi || fail "libftd2xx still not found after installing it"
+fi
+
+# ------------------------------------------------------------------ keep ftdi_sio off the sticks
+if [ ! -f /etc/modprobe.d/ambed-no-ftdi_sio.conf ]; then
+    say "stopping the kernel's ftdi_sio driver from taking the sticks"
+    mkdir -p /etc/modprobe.d
+    printf '# ambed uses the FTDI D2XX library; the serial driver must not claim the sticks\nblacklist ftdi_sio\n' \
+        > /etc/modprobe.d/ambed-no-ftdi_sio.conf
+    command -v update-initramfs >/dev/null 2>&1 && [ -d /etc/initramfs-tools ] && \
+        { say "updating initramfs (can take a minute)"; update-initramfs -u >/dev/null 2>&1 || true; }
+fi
+lsmod 2>/dev/null | grep -q '^ftdi_sio ' && { rmmod ftdi_sio 2>/dev/null || true; }
+
+# ------------------------------------------------------------------ source
+if [ -d "$SRC/.git" ]; then
+    say "updating $SRC ($BRANCH)"
+    git -C "$SRC" remote set-url origin "$REPO"
+    git -C "$SRC" fetch -q --depth 1 origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+        || fail "could not fetch $BRANCH from $REPO"
+    git -C "$SRC" checkout -q -B "$BRANCH" "origin/$BRANCH"
+    git -C "$SRC" reset -q --hard "origin/$BRANCH"
+else
+    say "downloading $REPO ($BRANCH) to $SRC"
+    mkdir -p "$(dirname "$SRC")"
+    git clone -q --depth 1 -b "$BRANCH" "$REPO" "$SRC" || fail "could not clone $REPO ($BRANCH)"
+fi
+rev=$(git -C "$SRC" log -1 --format='%h %s' | cut -c1-70)
+say "source: $rev"
+
+# ------------------------------------------------------------------ build
+jobs=$(nproc 2>/dev/null || echo 2); [ "$jobs" -gt 4 ] && jobs=4
+say "building ambed (make -j$jobs; a few minutes on a Pi)"
+cd "$SRC/ambed"
+make clean >/dev/null
+log=$(mktemp)
+if ! make -j"$jobs" LDFLAGS="-std=c++11 -pthread -L/usr/local/lib" >"$log" 2>&1; then
+    tail -25 "$log"; rm -f "$log"; fail "ambed did not build (last lines above)"
+fi
+rm -f "$log"
+[ -x ./ambed ] || fail "build finished but ./ambed is missing"
+ldd ./ambed | grep -q 'libftd2xx.so.*not found' && fail "the new ambed can't find libftd2xx"
+
+# ------------------------------------------------------------------ install
+was_active=0
+systemctl is-active --quiet ambed 2>/dev/null && was_active=1
+[ $was_active = 1 ] && { say "stopping ambed"; systemctl stop ambed; }
+mkdir -p /ambed
+[ -f /ambed/ambed ] && cp -p /ambed/ambed /ambed/ambed.prev
+new_ini=0; [ -f /ambed/ambed.ini ] || new_ini=1
+make install >/dev/null
+if [ $new_ini = 1 ]; then
+    sed -i "s/^LISTEN_IP=.*/LISTEN_IP=$LISTEN_IP/" /ambed/ambed.ini
+    say "new /ambed/ambed.ini with LISTEN_IP=$LISTEN_IP"
+else
+    say "kept your /ambed/ambed.ini ($(grep -m1 '^LISTEN_IP=' /ambed/ambed.ini 2>/dev/null))"
+fi
+
+unit=/etc/systemd/system/ambed.service
+if [ -f "$unit" ] && ! cmp -s "$unit" "$SRC/scripts/ambed.service"; then
+    cp -p "$unit" "$unit.bak"
+    say "ambed.service updated (your old one: $unit.bak)"
+fi
+install -m 644 "$SRC/scripts/ambed.service" "$unit"
+systemctl daemon-reload
+systemctl enable ambed >/dev/null 2>&1
+systemctl restart ambed
+
+# ------------------------------------------------------------------ check it came up
+say "waiting for ambed to start"
+since=$(date '+%Y-%m-%d %H:%M:%S')
+i=0
+while [ $i -lt 30 ]; do
+    sleep 1; i=$((i + 1))
+    systemctl is-active --quiet ambed || continue
+    journalctl -u ambed --since "$since" --no-pager -o cat 2>/dev/null | grep -q 'started and listening' && break
+done
+journalctl -u ambed --since "$since" --no-pager -o cat 2>/dev/null \
+    | grep -E 'Starting AMBEd|channels available|started and listening|Detected|error|Error' | head -8 | sed 's/^/    /'
+if systemctl is-active --quiet ambed; then
+    say "ambed is running (built from $rev)"
+else
+    say "ambed is NOT running: see  journalctl -u ambed -n 50"
+    [ -f /ambed/ambed.prev ] && say "to go back to the previous build:  sudo cp /ambed/ambed.prev /ambed/ambed && sudo systemctl restart ambed"
+    exit 1
+fi

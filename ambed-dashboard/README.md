@@ -1,29 +1,64 @@
-# ambed-dashboard (with ambed-watchdog)
+# ambed-dashboard (with ambed and ambed-watchdog)
 
-Dashboard 2.3.0 for `ambed.service` (AMBEd for xlxd, M0UPM brew-tetra), with the
-watchdog, an optional firewall and the ambed patches in the same package.
+Installs ambed itself (built from github.com/m0glj/xlxd), dashboard 2.3.0 for
+`ambed.service`, the watchdog, an optional firewall and the ambed patches.
 
     ambed-dashboard/
-      install.sh            installs the dashboard and the watchdog
-      uninstall.sh          removes both (ambed itself is not touched)
+      install.sh            installs ambed, the dashboard and the watchdog
+      install-ambed.sh      the ambed part: download, build, install ambed.service
+      uninstall.sh          removes the dashboard and the watchdog (ambed is not touched)
       ambed_dashboard.py    the dashboard (Python 3 standard library only)
       ambed-dashboard.service / .default
       fonts/                JetBrains Mono (SIL Open Font License, see fonts/OFL.txt)
       watchdog/             the watchdog: script, service, timer, settings, README
       firewall/             optional nftables rules for ambed and the dashboard
-      ambed-patches/        source patches for ambed (see below)
+      ambed-patches/        source patches for other ambed checkouts (see below)
 
 ## Install (on the ambed Pi)
 
     cd ~ && unzip -o ambed-dashboard.zip && cd ambed-dashboard && sudo ./install.sh
 
-Dashboard only:  `sudo ./install.sh --no-watchdog`
+This does, in order:
+
+1. **ambed** (`install-ambed.sh`)
+   - installs git, build tools and curl if they are missing
+   - installs the FTDI D2XX library (libftd2xx) if it isn't there yet: it uses a
+     `libftd2xx-linux-<arch>-*.tgz` in your home folder if you have one, otherwise it
+     downloads the newest one for this Pi from https://ftdichip.com/drivers/d2xx-drivers/
+     (arm-v8 on a 64-bit Pi OS / Ubuntu, arm-v7-hf on 32-bit)
+   - stops the kernel's ftdi_sio driver from taking the sticks
+     (/etc/modprobe.d/ambed-no-ftdi_sio.conf)
+   - downloads the `ambed-dashboard` branch of github.com/m0glj/xlxd to
+     /usr/local/src/xlxd-m0glj (or updates it), builds ambed (with the TETRA codec)
+   - only if the build worked: stops ambed, installs it to /ambed (the old binary is kept
+     as /ambed/ambed.prev), installs ambed.service and starts it, then shows the start-up
+     lines from the journal
+   - **keeps your /ambed/ambed.ini**. A new one gets `LISTEN_IP=0.0.0.0`
+     (change with `--listen-ip`). A changed ambed.service is kept as
+     /etc/systemd/system/ambed.service.bak
+2. **dashboard** on port 8095
+3. **watchdog** (checks ambed every minute)
+
+Options:
+
+    sudo ./install.sh --no-ambed          leave ambed as it is (dashboard + watchdog only)
+    sudo ./install.sh --no-watchdog       leave out the watchdog
+    sudo ./install.sh --listen-ip 192.168.0.35   LISTEN_IP for a new ambed.ini
+    sudo ./install.sh --branch brew-tetra        build another branch
+    sudo ./install.sh --ftdi ~/libftd2xx-linux-arm-v8-1.4.36.tgz   use this FTDI archive
+
+Rebuild ambed only (e.g. after new commits on GitHub):  `sudo ./install-ambed.sh`
+Go back to the previous ambed build:
+
+    sudo cp /ambed/ambed.prev /ambed/ambed && sudo systemctl restart ambed
+
 Optional, so the watchdog can power-cycle stuck sticks:  `sudo apt install -y uhubctl`
 
-Reinstalling keeps your settings in /etc/default/ambed-dashboard and
+Reinstalling keeps /ambed/ambed.ini, /etc/default/ambed-dashboard and
 /etc/default/ambed-watchdog.
 
-Remove:  `sudo ./uninstall.sh`  (add `--purge` to remove the settings as well)
+Remove the dashboard and watchdog:  `sudo ./uninstall.sh`  (add `--purge` to remove
+their settings as well). ambed itself stays installed.
 
 ## Dashboard
 
@@ -123,9 +158,10 @@ Remove: `sudo systemctl disable --now ambed-firewall` (or `sudo nft delete table
 
 ## ambed-patches
 
-These are patches to ambed's source, not part of the install. This branch of
-github.com/m0glj/xlxd already has the server tracking and stream source check in
-`ambed/`; the patches are for other checkouts of brew-tetra (10b9578).
+These are patches to ambed's source. You don't need them with install.sh: the
+`ambed-dashboard` branch of github.com/m0glj/xlxd that it builds already has all three
+(server tracking, stream source check and the fixes). They are for other checkouts of
+brew-tetra (10b9578).
 
 - **ambed-server-tracking.patch** logs each xlxd server:
   `Server XLX247 at 172.236.8.198 connected` / `… lost (no keepalive for 30s)` / `… reconnected`.

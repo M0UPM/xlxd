@@ -268,9 +268,9 @@ stick_problems() { # sets PROBLEMS (text) and PSERIALS (serials) from journal li
 load_run() { # sets STATE_, INV, UP, LINES for the current run
     STATE_=$(systemctl show -p ActiveState --value "$UNIT")
     INV=$(systemctl show -p InvocationID --value "$UNIT")
-    local mono; mono=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$UNIT")
+    local mono; mono=$(systemctl show -p ExecMainStartTimestampMonotonic --value "$UNIT" | tr -cd '0-9')
     UP=$(( $(cut -d. -f1 /proc/uptime) - ${mono:-0} / 1000000 ))
-    MAINPID=$(systemctl show -p MainPID --value "$UNIT")
+    MAINPID=$(systemctl show -p MainPID --value "$UNIT" | tr -cd '0-9')
     LINES=""
     { [ -n "$INV" ] || [ "${MAINPID:-0}" != 0 ]; } && LINES=$(log_this_run)
 }
@@ -352,7 +352,7 @@ ambed_tracks_servers() {
 do_status() {
     load_run
     local pid ch listen restarts now
-    pid=$(systemctl show -p MainPID --value "$UNIT"); now=$(date +%s)
+    pid=$(systemctl show -p MainPID --value "$UNIT" | tr -cd '0-9'); now=$(date +%s)
     ch=$(grep -oE '([0-9]+) channels availables?' <<<"$LINES" | tail -1 | grep -oE '^[0-9]+')
     listen=$(grep -oE 'listening on [0-9.:]+' <<<"$LINES" | tail -1)
     echo "ambed.service : $STATE_$( [ "$STATE_" = active ] && echo ", up $(dur "$UP"), pid $pid")"

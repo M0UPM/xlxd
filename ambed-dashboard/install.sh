@@ -1,18 +1,42 @@
 #!/bin/sh
-# Installs the ambed dashboard (web page on port 8095) and the ambed watchdog
-# (checks ambed every minute, restarts it and resets sticks when needed).
+# Installs ambed (built from github.com/m0glj/xlxd), the ambed dashboard (web page on
+# port 8095) and the ambed watchdog (checks ambed every minute, restarts it and resets
+# sticks when needed).
 #
-#   sudo ./install.sh                 dashboard + watchdog
-#   sudo ./install.sh --no-watchdog   dashboard only
+#   sudo ./install.sh                  ambed + dashboard + watchdog
+#   sudo ./install.sh --no-ambed       dashboard + watchdog only (ambed left as it is)
+#   sudo ./install.sh --no-watchdog    leave out the watchdog
 #
-# Your settings in /etc/default/ambed-dashboard and /etc/default/ambed-watchdog
-# are kept when you reinstall.
+# Options passed on to the ambed build (see ./install-ambed.sh --help):
+#   --branch B  --repo URL  --src DIR  --listen-ip IP  --ftdi FILE.tgz
+#
+# Kept when you reinstall: /ambed/ambed.ini, /etc/default/ambed-dashboard and
+# /etc/default/ambed-watchdog.
 set -e
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd "$(dirname "$0")"
 
+AMBED=1
 WATCHDOG=1
-[ "$1" = "--no-watchdog" ] && WATCHDOG=0
+AMBED_ARGS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-ambed)    AMBED=0; shift ;;
+        --no-watchdog) WATCHDOG=0; shift ;;
+        --branch|--repo|--src|--listen-ip|--ftdi)
+            [ $# -ge 2 ] || { echo "$1 needs a value"; exit 1; }
+            AMBED_ARGS="$AMBED_ARGS $1 $2"; shift 2 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option: $1 (see --help)"; exit 1 ;;
+    esac
+done
+
+if [ "$AMBED" = 1 ]; then
+    echo "== ambed (build from GitHub)"
+    # shellcheck disable=SC2086  # word splitting of the option list is intended
+    sh ./install-ambed.sh $AMBED_ARGS
+    echo
+fi
 
 echo "== ambed dashboard"
 id ambed-dash >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin ambed-dash
@@ -28,6 +52,7 @@ systemctl enable ambed-dashboard >/dev/null 2>&1
 systemctl restart ambed-dashboard
 sleep 1
 systemctl --no-pager --lines=2 status ambed-dashboard || true
+# shellcheck source=/dev/null
 . /etc/default/ambed-dashboard
 
 if [ "$WATCHDOG" = 1 ]; then
