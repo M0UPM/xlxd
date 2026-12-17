@@ -324,6 +324,7 @@ const char *CConfig::GetModeName(uint8 uiCodec)
         case CODEC_AMBE2PLUS:   return "DMR";
         case CODEC_CODEC2:      return "M17";
         case CODEC_IMBE:        return "P25";
+        case CODEC_ACELP:       return "ACELP";     // TETRA (Brew)
         default:                return "NONE";
     }
 }

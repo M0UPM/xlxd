@@ -11,8 +11,10 @@ Group=root
 # driver can claim them
 ExecStartPre=-/sbin/rmmod ftdi_sio
 ExecStart=/ambed/ambed /ambed/ambed.ini
-Restart=on-abnormal
-RestartSec=5
+Restart=on-failure
+RestartSec=15
+# allow time for threads to stop and dongles to be closed on stop/restart
+TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target

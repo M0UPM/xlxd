@@ -80,6 +80,14 @@ CUsb3xxxInterface::~CUsb3xxxInterface()
         delete m_ChannelQueues[i];
     }
     m_ChannelQueues.clear();
+
+    // release the dongle so the next start finds it in a clean state
+    if ( m_FtdiHandle != NULL )
+    {
+        FT_Purge(m_FtdiHandle, FT_PURGE_RX | FT_PURGE_TX);
+        FT_Close(m_FtdiHandle);
+        m_FtdiHandle = NULL;
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////

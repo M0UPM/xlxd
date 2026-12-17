@@ -64,7 +64,12 @@ bool CUdpSocket::Open(const CIp &ListenIp, uint16 uiPort)
         m_SocketAddr.sin_family = AF_INET;
         m_SocketAddr.sin_port = htons(uiPort);
         m_SocketAddr.sin_addr.s_addr = inet_addr(ListenIp);
-        
+
+        // allow binding a LISTEN_IP that is not on an interface yet (DHCP /
+        // network still coming up at boot); packets arrive once it appears
+        int one = 1;
+        ::setsockopt(m_Socket, IPPROTO_IP, IP_FREEBIND, &one, sizeof(one));
+
         if ( bind(m_Socket, (struct sockaddr *)&m_SocketAddr, sizeof(struct sockaddr_in)) == 0 )
         {
             fcntl(m_Socket, F_SETFL, O_NONBLOCK);

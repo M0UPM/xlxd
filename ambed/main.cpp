@@ -30,6 +30,14 @@
 
 #include "syslog.h"
 #include <sys/stat.h>
+#include <atomic>
+#include <csignal>
+#include <cstring>
+
+// set by SIGTERM / SIGINT (systemctl stop/restart) so main() can return and
+// the static destructors run: threads stop and the FTDI handles get closed
+static std::atomic<bool> g_bRun(true);
+static void OnStopSignal(int) { g_bRun = false; }
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // global objects
@@ -126,11 +134,24 @@ int main(int argc, const char * argv[])
     // Log DSCP status once at startup
     CUdpSocket::LogDscpStatus();
 
-    // run forever — shutdown is handled by process termination
-    // (destructors of static objects run on exit)
-    for (;;)
+    // run until systemd stops us. A plain SIGTERM kills the process without
+    // running destructors, so catch it and return from main() instead.
+    struct sigaction sa;
+    ::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = OnStopSignal;
+    ::sigaction(SIGTERM, &sa, NULL);
+    ::sigaction(SIGINT, &sa, NULL);
+
+    int iSecs = 0;
+    while ( g_bRun )
     {
-        CTimePoint::TaskSleepFor(CONFIG_RELOAD_PERIOD * 1000);
-        g_Config.Reload();
+        CTimePoint::TaskSleepFor(1000);
+        if ( ++iSecs >= CONFIG_RELOAD_PERIOD )
+        {
+            iSecs = 0;
+            g_Config.Reload();
+        }
     }
+    std::cout << "Stopping AMBEd" << std::endl;
+    return 0;
 }
