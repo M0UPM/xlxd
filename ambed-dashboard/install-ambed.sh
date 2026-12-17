@@ -104,10 +104,17 @@ else
     say "installing FTDI D2XX library from $(basename "$FTDI_TGZ")"
     mkdir -p "$tmp/x"
     tar -xzf "$FTDI_TGZ" -C "$tmp/x" || { rm -rf "$tmp"; fail "could not unpack $FTDI_TGZ"; }
-    so=$(find "$tmp/x" -type f -name 'libftd2xx.so.*' | head -1)
-    [ -n "$so" ] || { rm -rf "$tmp"; fail "no libftd2xx.so.* inside $FTDI_TGZ"; }
-    install -m 755 "$so" /usr/local/lib/
-    ln -sf "$(basename "$so")" /usr/local/lib/libftd2xx.so
+    # FTDI's packages differ: older ones ship libftd2xx.so.X.Y.Z as the file, 1.4.36 ships
+    # libftd2xx.so as the file with libftd2xx.so.1.4.36 linking to it. Take whichever is real.
+    so=$(find "$tmp/x" -name 'libftd2xx.so*' \( -type f -o -type l \) | head -1)
+    [ -n "$so" ] || { rm -rf "$tmp"; fail "no libftd2xx.so inside $FTDI_TGZ"; }
+    real=$(readlink -f "$so")
+    [ -f "$real" ] || { rm -rf "$tmp"; fail "libftd2xx.so inside $FTDI_TGZ is a broken link"; }
+    ver=$(find "$tmp/x" -name 'libftd2xx.so.[0-9]*' | sed -n 's#.*/libftd2xx\.so\.##p' | head -1)
+    [ -n "$ver" ] || ver=$(basename "$FTDI_TGZ" | sed -n 's/.*-\([0-9][0-9.]*[0-9]\)\.tgz$/\1/p')
+    [ -n "$ver" ] || ver=0
+    install -m 755 "$real" "/usr/local/lib/libftd2xx.so.$ver"
+    ln -sf "libftd2xx.so.$ver" /usr/local/lib/libftd2xx.so
     for h in ftd2xx.h WinTypes.h; do
         f=$(find "$tmp/x" -name "$h" | head -1); [ -n "$f" ] && install -m 644 "$f" /usr/local/include/
     done
