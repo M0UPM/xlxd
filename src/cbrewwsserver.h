@@ -2,10 +2,10 @@
 //  cbrewwsserver.h
 //  xlxd — minimal WebSocket server for the Brew (TETRA/TetraPack) protocol.
 //
-//  Plain ws:// for the PoC (FlowStation's `tls` is optional). TLS/wss can be
-//  layered later. Implements just enough of RFC 6455 to serve one Brew client:
-//  TCP accept, HTTP Upgrade handshake with HTTP Digest auth, and binary
-//  frame read/write (text/ping/pong/close handled minimally).
+//  Plain ws:// by default, or wss:// (TLS via OpenSSL) when a certificate and
+//  key are configured. Implements just enough of RFC 6455 to serve Brew
+//  clients: TCP accept, HTTP Upgrade handshake with HTTP Digest auth, and
+//  binary frame read/write (text/ping/pong/close handled minimally).
 //
 //  SPDX: GPL-3.0-or-later. Part of xlxd.
 //
@@ -15,6 +15,9 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <mutex>
+#include <ctime>
+#include <openssl/ssl.h>
 #include "main.h"
 #include "cip.h"
 #include "cbuffer.h"
@@ -25,9 +28,11 @@
 class CBrewWsConn
 {
 public:
-    CBrewWsConn() : m_Fd(-1), m_bUpgraded(false), m_uiServerVersion(0) {}
+    CBrewWsConn() : m_Fd(-1), m_Ssl(NULL), m_bTlsReady(false), m_bUpgraded(false), m_uiServerVersion(0) {}
 
     int         m_Fd;               // client socket
+    SSL        *m_Ssl;              // TLS session, NULL for plain ws://
+    bool        m_bTlsReady;        // TLS handshake complete
     CIp         m_Ip;               // peer address
     bool        m_bUpgraded;        // HTTP->WS upgrade complete + authed
     uint8       m_uiServerVersion;  // advertised to this peer
@@ -45,10 +50,12 @@ public:
     CBrewWsServer();
     ~CBrewWsServer();
 
-    // lifecycle
-    bool Open(uint16 port);
+    // lifecycle. With tls, cert and key are PEM files (the certificate file
+    // may hold the full chain); they are re-read when they change on disk.
+    bool Open(uint16 port, bool tls = false, const std::string &cert = "", const std::string &key = "");
     void Close(void);
     bool IsOpen(void) const { return m_ListenFd >= 0; }
+    bool IsTls(void) const { return m_bTls; }
 
     // credentials: username(ISSI)->password used to verify Digest. For the PoC
     // this is a simple map; wire it to the gatekeeper/registry later.
@@ -84,6 +91,17 @@ protected:
     static void SetNonBlocking(int fd);
     CBrewWsConn *FindConn(const CIp &ip);
 
+    // connection I/O, plain or TLS. ConnRead: >0 bytes read, 0 nothing yet,
+    // -1 closed or failed. WriteAll sends everything or fails.
+    int  ConnRead(CBrewWsConn &c, char *buf, size_t len);
+    bool WriteAll(CBrewWsConn &c, const void *data, size_t len);
+    bool WriteText(CBrewWsConn &c, const std::string &s) { return WriteAll(c, s.data(), s.size()); }
+    void CloseConn(CBrewWsConn &c);
+
+    // TLS context
+    SSL_CTX *LoadTlsContext(void);
+    void CheckTlsReload(void);
+
 protected:
     int                         m_ListenFd;
     uint16                      m_Port;
@@ -93,6 +111,18 @@ protected:
     std::map<std::string,std::string> m_Credentials;  // user -> password
     bool                        m_bPasswordless = true;  // challenge for ISSI, accept any password
     std::vector<CBrewWsConn>    m_Conns;
+    // m_Conns is touched by the receive thread (Poll) and by senders on other
+    // threads, and an SSL session must not be used by two threads at once
+    mutable std::recursive_mutex m_Mutex;
+
+    // TLS
+    bool                        m_bTls = false;
+    std::string                 m_CertPath;
+    std::string                 m_KeyPath;
+    SSL_CTX                    *m_SslCtx = NULL;
+    time_t                      m_CertMtime = 0;
+    time_t                      m_KeyMtime = 0;
+    time_t                      m_LastTlsCheck = 0;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////

@@ -178,6 +178,12 @@
 
 // M17
 #define M17_PORT                        17000                               // [ini] UDP port to listen on
+
+// Brew (TETRA base stations, FlowStation/BlueStation)
+#define BREW_PORT                       8443                                // [ini] TCP port to listen on
+#define BREW_TLS_ENABLE                 0                                   // [ini] 1 = wss:// (needs TLS_CERT and TLS_KEY), 0 = plain ws://
+#define BREW_TLS_CERT                   ""                                  // [ini] PEM certificate (full chain), absolute path
+#define BREW_TLS_KEY                    ""                                  // [ini] PEM private key, absolute path
 #define M17_KEEPALIVE_PERIOD            5                                   // in seconds
 #define M17_KEEPALIVE_TIMEOUT           (M17_KEEPALIVE_PERIOD*6)            // in seconds
 

@@ -1,6 +1,7 @@
 CC=g++
 CFLAGS=-c -std=c++11 -pthread
 LDFLAGS=-std=c++11 -pthread
+LIBS=-lssl -lcrypto
 SOURCES=$(wildcard *.cpp)
 OBJECTS=$(SOURCES:.cpp=.o)
 EXECUTABLE=xlxd
@@ -8,7 +9,7 @@ EXECUTABLE=xlxd
 all: $(SOURCES) $(EXECUTABLE)
 
 $(EXECUTABLE): $(OBJECTS)
-	$(CC) $(LDFLAGS) $(OBJECTS) -o $@
+	$(CC) $(LDFLAGS) $(OBJECTS) -o $@ $(LIBS)
 
 .cpp.o:
 	$(CC) $(CFLAGS) $< -o $@

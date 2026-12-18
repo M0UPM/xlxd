@@ -45,6 +45,7 @@ enum EConfigKind
     KIND_CALLSIGN,      // reflector callsign, XLX + 3 characters
     KIND_DSTAR_CALLSIGN,// station callsign, 3 to 7 letters and digits, or empty
     KIND_PATH,          // absolute file path
+    KIND_OPT_PATH,      // absolute file path, or empty
     KIND_APIKEY         // shared secret, empty or fMin to fMax printable non-space characters
 };
 
@@ -80,6 +81,7 @@ static const SConfigKey g_ConfigKeys[] =
     { "PORTS",     "YSF_PORT",             KIND_INT,      true,  YSF_PORT, NULL, 1, 65535 },
     { "PORTS",     "IMRS_PORT",            KIND_INT,      true,  IMRS_PORT, NULL, 1, 65535 },
     { "PORTS",     "M17_PORT",             KIND_INT,      true,  M17_PORT, NULL, 1, 65535 },
+    { "PORTS",     "BREW_PORT",            KIND_INT,      true,  BREW_PORT, NULL, 1, 65535 },
     { "PORTS",     "G3_PRESENCE_PORT",     KIND_INT,      true,  G3_PRESENCE_PORT, NULL, 1, 65535 },
     { "PORTS",     "G3_CONFIG_PORT",       KIND_INT,      true,  G3_CONFIG_PORT, NULL, 1, 65535 },
     { "PORTS",     "G3_DV_PORT",           KIND_INT,      true,  G3_DV_PORT, NULL, 1, 65535 },
@@ -92,6 +94,10 @@ static const SConfigKey g_ConfigKeys[] =
     { "YSF",       "DEFAULT_NODE_RX_FREQ", KIND_INT,      false, YSF_DEFAULT_NODE_RX_FREQ, NULL, 0, 4.0e9f },
 
     { "IMRS",      "AUTOLINK_MODULE",      KIND_MODULE,   false, IMRS_AUTOLINK_MODULE, NULL, 0, 0 },
+
+    { "BREW",      "TLS_ENABLE",           KIND_INT,      true,  BREW_TLS_ENABLE, NULL, 0, 1 },
+    { "BREW",      "TLS_CERT",             KIND_OPT_PATH, true,  0, BREW_TLS_CERT, 0, 0 },
+    { "BREW",      "TLS_KEY",              KIND_OPT_PATH, true,  0, BREW_TLS_KEY, 0, 0 },
 
     { "JSON",      "ENABLE",               KIND_INT,      true,  JSON_ENABLE, NULL, 0, 1 },
     { "JSON",      "BIND_IP",              KIND_IP,       true,  0, JSON_BIND_IP, 0, 0 },
@@ -315,6 +321,15 @@ static bool Validate(const SConfigKey &key, const std::string &text, std::string
             *value = text;
             return true;
         }
+        case KIND_OPT_PATH:
+        {
+            if ( !text.empty() && text[0] != '/' )
+            {
+                return false;
+            }
+            *value = text;
+            return true;
+        }
         case KIND_APIKEY:
         {
             // empty is allowed and turns the feature off
@@ -353,6 +368,7 @@ static const char *Range(const SConfigKey &key)
         case KIND_CALLSIGN: return "XLX and 3 letters or digits";
         case KIND_DSTAR_CALLSIGN: return "a callsign of up to 7 characters, or empty";
         case KIND_PATH:     return "a full path, starting with /";
+        case KIND_OPT_PATH: return "a full path, starting with /, or empty";
         case KIND_APIKEY:   return "empty, or a key of printable characters without spaces";
         default:            return NULL;
     }
@@ -629,6 +645,21 @@ bool CConfig::IsJsonEnabled(void) const
 const char *CConfig::GetJsonBindIp(void) const
 {
     return m_StartValues.at("JSON.BIND_IP").c_str();
+}
+
+bool CConfig::IsBrewTlsEnabled(void) const
+{
+    return std::stoi(m_StartValues.at("BREW.TLS_ENABLE")) != 0;
+}
+
+std::string CConfig::GetBrewTlsCert(void) const
+{
+    return m_StartValues.at("BREW.TLS_CERT");
+}
+
+std::string CConfig::GetBrewTlsKey(void) const
+{
+    return m_StartValues.at("BREW.TLS_KEY");
 }
 
 std::string CConfig::GetJsonApiKey(void) const

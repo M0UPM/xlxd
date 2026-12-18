@@ -30,7 +30,6 @@
 // with a 2-byte [class, type] prefix.
 
 // ─── Transport ──────────────────────────────────────────────────────────────
-#define BREW_DEFAULT_PORT           8443             // wss; [ini] overridable
 #define BREW_ENDPOINT_PATH          "/brew/"
 #define BREW_SUBPROTOCOL            "brew"
 #define BREW_HEARTBEAT_INTERVAL_S   10

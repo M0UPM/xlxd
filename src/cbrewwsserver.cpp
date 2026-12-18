@@ -17,6 +17,10 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <iostream>
+#include <openssl/err.h>
 #include <ctime>
 #include <sstream>
 
@@ -37,8 +41,103 @@ void CBrewWsServer::SetNonBlocking(int fd)
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
-bool CBrewWsServer::Open(uint16 port)
+static std::string TlsErrors(void)
 {
+    std::string out;
+    unsigned long e;
+    while ( (e = ERR_get_error()) != 0 )
+    {
+        char b[256];
+        ERR_error_string_n(e, b, sizeof(b));
+        if ( !out.empty() ) out += "; ";
+        out += b;
+    }
+    return out.empty() ? "unknown error" : out;
+}
+
+static time_t FileMtime(const std::string &path)
+{
+    struct stat st;
+    return (::stat(path.c_str(), &st) == 0) ? st.st_mtime : 0;
+}
+
+SSL_CTX *CBrewWsServer::LoadTlsContext(void)
+{
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    if ( ctx == NULL )
+    {
+        std::cout << "Brew: TLS: cannot create a TLS context: " << TlsErrors() << std::endl;
+        return NULL;
+    }
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    if ( SSL_CTX_use_certificate_chain_file(ctx, m_CertPath.c_str()) != 1 )
+    {
+        std::cout << "Brew: TLS: cannot load certificate " << m_CertPath << ": " << TlsErrors() << std::endl;
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    if ( SSL_CTX_use_PrivateKey_file(ctx, m_KeyPath.c_str(), SSL_FILETYPE_PEM) != 1 )
+    {
+        std::cout << "Brew: TLS: cannot load key " << m_KeyPath << ": " << TlsErrors() << std::endl;
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    if ( SSL_CTX_check_private_key(ctx) != 1 )
+    {
+        std::cout << "Brew: TLS: key " << m_KeyPath << " does not match certificate " << m_CertPath << std::endl;
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+    m_CertMtime = FileMtime(m_CertPath);
+    m_KeyMtime = FileMtime(m_KeyPath);
+    return ctx;
+}
+
+// Certificates are renewed in place (certbot): pick up a new certificate and
+// key for new connections without a restart. Connections already up keep
+// the session they have.
+void CBrewWsServer::CheckTlsReload(void)
+{
+    if ( !m_bTls ) return;
+    time_t now = time(NULL);
+    if ( now - m_LastTlsCheck < 60 ) return;
+    m_LastTlsCheck = now;
+    if ( FileMtime(m_CertPath) == m_CertMtime && FileMtime(m_KeyPath) == m_KeyMtime ) return;
+
+    SSL_CTX *ctx = LoadTlsContext();
+    if ( ctx == NULL )
+    {
+        std::cout << "Brew: TLS: certificate changed but could not be loaded, keeping the current one" << std::endl;
+        return;
+    }
+    SSL_CTX_free(m_SslCtx);    // reference counted: live sessions keep theirs
+    m_SslCtx = ctx;
+    std::cout << "Brew: TLS: reloaded certificate " << m_CertPath << std::endl;
+}
+
+bool CBrewWsServer::Open(uint16 port, bool tls, const std::string &cert, const std::string &key)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+
+    // a peer that drops its connection must not kill the reflector on the
+    // next write (SIGPIPE), plain or TLS
+    signal(SIGPIPE, SIG_IGN);
+
+    m_bTls = tls;
+    m_CertPath = cert;
+    m_KeyPath = key;
+    if ( m_bTls )
+    {
+        if ( m_CertPath.empty() || m_KeyPath.empty() )
+        {
+            std::cout << "Brew: TLS is on but TLS_CERT or TLS_KEY is not set in [Brew]" << std::endl;
+            return false;
+        }
+        m_SslCtx = LoadTlsContext();
+        if ( m_SslCtx == NULL ) return false;
+        m_LastTlsCheck = time(NULL);
+    }
+
     m_Port = port;
     m_ListenFd = socket(AF_INET, SOCK_STREAM, 0);
     if (m_ListenFd < 0) return false;
@@ -51,21 +150,96 @@ bool CBrewWsServer::Open(uint16 port)
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons(port);
-    if (bind(m_ListenFd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { Close(); return false; }
+    if (bind(m_ListenFd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+    {
+        std::cout << "Brew: cannot listen on TCP port " << port << ": " << strerror(errno) << std::endl;
+        Close();
+        return false;
+    }
     if (listen(m_ListenFd, 8) < 0) { Close(); return false; }
     SetNonBlocking(m_ListenFd);
 
     // seed a nonce (good enough for PoC; rotate per-connection later)
     char nb[32]; snprintf(nb, sizeof(nb), "%08lx%08x", (long)time(NULL), rand());
     m_Nonce = CMd5::HexDigest(nb);
+
+    std::cout << "Brew: listening on TCP port " << port << (m_bTls ? " (wss://, TLS)" : " (ws://, no TLS)") << std::endl;
     return true;
 }
 
 void CBrewWsServer::Close(void)
 {
-    for (auto &c : m_Conns) if (c.m_Fd >= 0) close(c.m_Fd);
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+    for (auto &c : m_Conns) CloseConn(c);
     m_Conns.clear();
     if (m_ListenFd >= 0) { close(m_ListenFd); m_ListenFd = -1; }
+    if (m_SslCtx) { SSL_CTX_free(m_SslCtx); m_SslCtx = NULL; }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// connection I/O
+
+void CBrewWsServer::CloseConn(CBrewWsConn &c)
+{
+    if (c.m_Ssl)
+    {
+        if (c.m_bTlsReady) SSL_shutdown(c.m_Ssl);   // best effort close_notify, no wait
+        SSL_free(c.m_Ssl);
+        c.m_Ssl = NULL;
+    }
+    if (c.m_Fd >= 0) { close(c.m_Fd); c.m_Fd = -1; }
+    c.m_bTlsReady = false;
+}
+
+int CBrewWsServer::ConnRead(CBrewWsConn &c, char *buf, size_t len)
+{
+    if (c.m_Fd < 0) return -1;
+    if (c.m_Ssl == NULL)
+    {
+        ssize_t r = recv(c.m_Fd, buf, len, 0);
+        if (r > 0) return (int)r;
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+        return -1;
+    }
+    int r = SSL_read(c.m_Ssl, buf, (int)len);
+    if (r > 0) return r;
+    int err = SSL_get_error(c.m_Ssl, r);
+    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) return 0;
+    ERR_clear_error();
+    return -1;
+}
+
+bool CBrewWsServer::WriteAll(CBrewWsConn &c, const void *data, size_t len)
+{
+    const char *p = (const char *)data;
+    int waitedMs = 0;
+    while (len > 0)
+    {
+        if (c.m_Fd < 0) return false;
+        short want = 0;
+        if (c.m_Ssl == NULL)
+        {
+            ssize_t w = send(c.m_Fd, p, len, MSG_NOSIGNAL);
+            if (w > 0) { p += w; len -= (size_t)w; continue; }
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) want = POLLOUT;
+            else { CloseConn(c); return false; }
+        }
+        else
+        {
+            int w = SSL_write(c.m_Ssl, p, (int)len);
+            if (w > 0) { p += w; len -= (size_t)w; continue; }
+            int err = SSL_get_error(c.m_Ssl, w);
+            if (err == SSL_ERROR_WANT_WRITE) want = POLLOUT;
+            else if (err == SSL_ERROR_WANT_READ) want = POLLIN;
+            else { ERR_clear_error(); CloseConn(c); return false; }
+        }
+        // socket buffer full: wait a little, but never hold voice up for long
+        if (waitedMs >= 200) { CloseConn(c); return false; }
+        struct pollfd pf = { c.m_Fd, want, 0 };
+        poll(&pf, 1, 20);
+        waitedMs += 20;
+    }
+    return true;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -82,58 +256,95 @@ bool CBrewWsServer::AcceptNew(void)
     c.m_Fd = fd;
     c.m_Ip = CIp(&cli);
     c.m_uiServerVersion = m_uiServerVersion;
+    if (m_bTls)
+    {
+        c.m_Ssl = SSL_new(m_SslCtx);
+        if (c.m_Ssl == NULL || SSL_set_fd(c.m_Ssl, fd) != 1)
+        {
+            std::cout << "Brew: TLS: cannot start a session for " << c.m_Ip << ": " << TlsErrors() << std::endl;
+            CloseConn(c);
+            return true;    // keep accepting
+        }
+        SSL_set_mode(c.m_Ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        SSL_set_accept_state(c.m_Ssl);
+    }
     m_Conns.push_back(c);
     return true;
 }
 
 void CBrewWsServer::Poll(std::vector<Inbound> *out, int timeoutMs)
 {
-    if (m_ListenFd < 0) return;
-
+    // build the poll set under the lock, but wait without it, so senders on
+    // other threads are never held up by the receive wait
     std::vector<struct pollfd> pfds;
-    pfds.push_back({ m_ListenFd, POLLIN, 0 });
-    for (auto &c : m_Conns) pfds.push_back({ c.m_Fd, POLLIN, 0 });
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+        if (m_ListenFd < 0) return;
+        CheckTlsReload();
+        pfds.push_back({ m_ListenFd, POLLIN, 0 });
+        for (auto &c : m_Conns) if (c.m_Fd >= 0) pfds.push_back({ c.m_Fd, POLLIN, 0 });
+    }
 
     int n = poll(pfds.data(), pfds.size(), timeoutMs);
-    if (n <= 0) return;
 
-    if (pfds[0].revents & POLLIN) while (AcceptNew()) {}
-
-    for (size_t i = 0; i < m_Conns.size(); )
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+    if (m_ListenFd < 0) return;
+    if (n > 0)
     {
-        // find this conn's pollfd (listen fd is index 0)
-        bool readable = false;
-        for (size_t p = 1; p < pfds.size(); p++)
-            if (pfds[p].fd == m_Conns[i].m_Fd) { readable = (pfds[p].revents & (POLLIN|POLLHUP|POLLERR)) != 0; break; }
+        if (pfds[0].revents & POLLIN) while (AcceptNew()) {}
 
-        if (readable)
+        for (size_t p = 1; p < pfds.size(); p++)
         {
-            size_t before = m_Conns.size();
-            ServiceConn(m_Conns[i], out);
-            if (m_Conns.size() < before) continue;    // conn removed; don't ++
-            if (m_Conns[i].m_Fd < 0)                  // marked dead
+            if ((pfds[p].revents & (POLLIN|POLLHUP|POLLERR)) == 0) continue;
+            for (auto &c : m_Conns)
             {
-                m_Conns.erase(m_Conns.begin() + i);
-                continue;
+                if (c.m_Fd == pfds[p].fd) { ServiceConn(c, out); break; }
             }
         }
-        i++;
+    }
+
+    // drop connections closed here or by a failed send
+    for (size_t i = 0; i < m_Conns.size(); )
+    {
+        if (m_Conns[i].m_Fd < 0) { CloseConn(m_Conns[i]); m_Conns.erase(m_Conns.begin() + i); }
+        else i++;
     }
 }
 
 void CBrewWsServer::ServiceConn(CBrewWsConn &c, std::vector<Inbound> *out)
 {
+    // TLS handshake first
+    if (c.m_Ssl && !c.m_bTlsReady)
+    {
+        int r = SSL_accept(c.m_Ssl);
+        if (r != 1)
+        {
+            int err = SSL_get_error(c.m_Ssl, r);
+            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) return;
+            std::cout << "Brew: TLS handshake failed with " << c.m_Ip << ": " << TlsErrors() << std::endl;
+            CloseConn(c);
+            return;
+        }
+        c.m_bTlsReady = true;
+    }
+
+    // read everything there is (TLS may hold more than one record)
     char buf[4096];
-    ssize_t r = recv(c.m_Fd, buf, sizeof(buf), 0);
-    if (r == 0) { close(c.m_Fd); c.m_Fd = -1; return; }          // peer closed
-    if (r < 0) { if (errno==EAGAIN||errno==EWOULDBLOCK) return; close(c.m_Fd); c.m_Fd=-1; return; }
-    c.m_RxAccum.append(buf, r);
+    for (;;)
+    {
+        int r = ConnRead(c, buf, sizeof(buf));
+        if (r < 0) { CloseConn(c); return; }      // peer closed or failed
+        if (r == 0) break;
+        c.m_RxAccum.append(buf, r);
+        if (c.m_RxAccum.size() > 65536) { CloseConn(c); return; }   // not a Brew client
+    }
+    if (c.m_RxAccum.empty()) return;
 
     if (!c.m_bUpgraded)
     {
         // need full HTTP request (blank line terminator)
         if (c.m_RxAccum.find("\r\n\r\n") == std::string::npos) return;
-        if (!DoHttpUpgrade(c)) { close(c.m_Fd); c.m_Fd = -1; return; }
+        if (!DoHttpUpgrade(c)) { CloseConn(c); return; }
         return;
     }
     ParseWsFrames(c, out);
@@ -232,8 +443,7 @@ bool CBrewWsServer::DoHttpUpgrade(CBrewWsConn &c)
             os << "HTTP/1.1 401 Unauthorized\r\n"
                << "WWW-Authenticate: " << BuildDigestChallenge() << "\r\n"
                << "Content-Length: 0\r\n\r\n";
-            std::string s = os.str();
-            send(c.m_Fd, s.data(), s.size(), 0);
+            WriteText(c, os.str());
             c.m_RxAccum.clear();
             return true;    // keep connection; client will retry with creds
         }
@@ -254,8 +464,7 @@ bool CBrewWsServer::DoHttpUpgrade(CBrewWsConn &c)
             << "Content-Length: " << endpoint.size() << "\r\n"
             << "\r\n"
             << endpoint;
-        std::string s2 = os2.str();
-        send(c.m_Fd, s2.data(), s2.size(), 0);
+        WriteText(c, os2.str());
         c.m_RxAccum.clear();
         return true;    // keep connection; client opens a new one to upgrade
     }
@@ -272,8 +481,7 @@ bool CBrewWsServer::DoHttpUpgrade(CBrewWsConn &c)
     if (!key.empty()) os << "Sec-WebSocket-Protocol: " << BREW_SUBPROTOCOL << "\r\n";
     // advertise our Brew version (client also infers from message length)
     os << "X-Brew-Version: " << (int)c.m_uiServerVersion << "\r\n\r\n";
-    std::string s = os.str();
-    send(c.m_Fd, s.data(), s.size(), 0);
+    if (!WriteText(c, os.str())) return false;
 
     c.m_bUpgraded = true;
     c.m_RxAccum.clear();
@@ -318,7 +526,7 @@ void CBrewWsServer::ParseWsFrames(CBrewWsConn &c, std::vector<Inbound> *out)
             break;
         case CBrewWsOpcode::Close:
             SendWsFrame(c, CBrewWsOpcode::Close, NULL, 0);
-            close(c.m_Fd); c.m_Fd = -1;
+            CloseConn(c);
             return;
         default: break;    // Text/Pong/Continuation ignored for PoC
         }
@@ -335,8 +543,7 @@ bool CBrewWsServer::SendWsFrame(CBrewWsConn &c, CBrewWsOpcode op, const uint8 *d
     else if (len <= 0xffff) { f.push_back(126); f.push_back((len>>8)&0xff); f.push_back(len&0xff); }
     else { f.push_back(127); for (int i=7;i>=0;i--) f.push_back((len>>(8*i))&0xff); }
     if (data && len) f.insert(f.end(), data, data+len);
-    ssize_t w = send(c.m_Fd, f.data(), f.size(), 0);
-    return w == (ssize_t)f.size();
+    return WriteAll(c, f.data(), f.size());
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -350,6 +557,7 @@ CBrewWsConn *CBrewWsServer::FindConn(const CIp &ip)
 
 bool CBrewWsServer::SendBinary(const CIp &ip, const uint8 *data, size_t len)
 {
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
     CBrewWsConn *c = FindConn(ip);
     if (!c || !c->m_bUpgraded) return false;
     return SendWsFrame(*c, CBrewWsOpcode::Binary, data, len);
@@ -357,6 +565,7 @@ bool CBrewWsServer::SendBinary(const CIp &ip, const uint8 *data, size_t len)
 
 std::vector<CIp> CBrewWsServer::ConnectedPeers(void) const
 {
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
     std::vector<CIp> v;
     for (auto &c : m_Conns) if (c.m_Fd >= 0 && c.m_bUpgraded) v.push_back(c.m_Ip);
     return v;
@@ -364,5 +573,6 @@ std::vector<CIp> CBrewWsServer::ConnectedPeers(void) const
 
 void CBrewWsServer::Disconnect(const CIp &ip)
 {
-    for (auto &c : m_Conns) if (c.m_Ip == ip && c.m_Fd >= 0) { close(c.m_Fd); c.m_Fd = -1; }
+    std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+    for (auto &c : m_Conns) if (c.m_Ip == ip && c.m_Fd >= 0) CloseConn(c);
 }

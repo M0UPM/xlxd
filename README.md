@@ -337,7 +337,7 @@ apt-get upgrade
 ```bash
 apt-get install git git-core
 apt-get install apache2 php
-apt-get install build-essential
+apt-get install build-essential libssl-dev
 ```
 
 #### Download and compile the XLX sources
@@ -1023,7 +1023,9 @@ work. Credit and thanks to the TetraPack team for Brew.
 
 ### How It Works
 
-- xlxd listens for Brew connections on **TCP 8443** (plain WebSocket, `ws://`).
+- xlxd listens for Brew connections on **TCP 8443** (`BREW_PORT` in `[Ports]`),
+  as plain WebSocket (`ws://`), or encrypted (`wss://`) when TLS is turned on
+  in `[Brew]`.
 - The base station logs in with HTTP Digest. The reflector is
   **passwordless**: the username identifies the station, and any password is
   accepted (the same ID-based trust as the DMR/YSF/NXDN/P25 protocols).
@@ -1077,7 +1079,7 @@ reflector:
 [brew]
 host = "xlx.example.org"    # your reflector's hostname or IP
 port = 8443
-tls = false                 # xlxd serves plain ws://
+tls = false                 # true if TLS is on in xlxd.ini [Brew]
 username = 123456700        # your station's ID
 password = "anything"       # not checked by xlxd
 ```
@@ -1094,12 +1096,38 @@ Notes:
 
 - Point `host` at an address that reaches the reflector directly. A
   Cloudflare-proxied hostname won't pass port 8443.
-- For an encrypted connection, put a TLS reverse proxy (e.g. Apache or nginx
-  with your existing certificate) in front of port 8443 and set `tls = true`.
+- For an encrypted connection, see "Encrypting the Connection (TLS)" below.
 - Don't include 4001-4026 in FlowStation's `local_ssi_ranges`, or that traffic
   stays inside the cell and never reaches the reflector.
 - There is no per-station access control yet: any FlowStation that can reach
   port 8443 can connect. Restrict the port in your firewall if you need to.
+
+### Encrypting the Connection (TLS)
+
+xlxd can serve the Brew connection over TLS itself, so the base station's
+login and voice are encrypted. Give it a certificate for a hostname that
+points straight at the reflector, for example one from Let's Encrypt, and set
+in `xlxd.ini`:
+
+```ini
+[Brew]
+TLS_ENABLE=1
+TLS_CERT=/etc/letsencrypt/live/xlx.example.org/fullchain.pem
+TLS_KEY=/etc/letsencrypt/live/xlx.example.org/privkey.pem
+```
+
+Restart xlxd. The log shows `Brew: listening on TCP port 8443 (wss://, TLS)`.
+Then set `tls = true` in FlowStation's `[brew]` section, with `host` set to
+the hostname on the certificate.
+
+- Use the full-chain certificate file, not just the certificate on its own.
+- The hostname must reach the reflector directly (in Cloudflare, DNS only,
+  not proxied).
+- A renewed certificate is picked up within a minute, with no restart.
+- If the certificate or key can't be loaded, xlxd says why in the log and
+  doesn't start, so a typo in a path can't quietly turn encryption off.
+- With TLS on, the port only accepts `wss://`: every base station on this
+  reflector needs `tls = true`.
 
 ### Talk Groups on the TETRA Radio
 
@@ -1205,7 +1233,8 @@ sudo usermod -aG systemd-journal www-data && sudo systemctl restart apache2
 - Check ambed startup output for "Software vocoders : X IMBE (P25), X Codec2 (M17)"
 
 ### TETRA (Brew) issues
-- FlowStation can't connect: check TCP 8443 is open, `tls = false`, and that `host` reaches the reflector directly (not through a Cloudflare-proxied name)
+- FlowStation can't connect: check the Brew port (TCP 8443 by default) is open, FlowStation's `tls` matches `TLS_ENABLE` in `[Brew]`, and that `host` reaches the reflector directly (not through a Cloudflare-proxied name)
+- `Brew: TLS handshake failed ... http request`: a base station is connecting with `tls = false` to a reflector that has TLS on
 - Radios don't appear on the TETRA Peers page: check the xlxd log for `[Brew] subscriber ... registered` and `affiliated GSSI ... -> module`
 - A GSSI shows `-> module -`: it is outside 4001-4026, so it doesn't map to a module
 - TETRA radio shows the caller but plays nothing from D-Star/DMR: check the AMBEd log for `ACELP software encoding enabled for stream` when the call starts. If it's missing, AMBEd is older than xlxd

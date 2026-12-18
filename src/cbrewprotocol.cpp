@@ -25,6 +25,7 @@
 #include <iostream>
 #include "cbrewprotocol.h"
 #include "creflector.h"
+#include "cconfig.h"
 #include "cbrewpeerclient.h"
 #include <random>
 
@@ -55,10 +56,9 @@ bool CBrewProtocol::Init(void)
     // update the reflector callsign
     m_ReflectorCallsign.PatchCallsign(0, (const uint8 *)"BRW", 3);
 
-    // Brew is a WebSocket SERVER, not a UDP peer. Open the WS listener.
-    // (WsServerOpen is stubbed for now — returns true so init succeeds; the
-    //  real WebSocket+TLS+Digest server is the next milestone.)
-    ok &= WsServerOpen(BREW_DEFAULT_PORT);
+    // Brew is a WebSocket SERVER, not a UDP peer. Open the WS listener on
+    // [Ports] BREW_PORT, with TLS when [Brew] TLS_ENABLE=1.
+    ok &= WsServerOpen(g_Config.GetPort("BREW_PORT"));
 
     m_LastKeepaliveTime.Now();
 
@@ -139,7 +139,8 @@ bool CBrewProtocol::WsServerOpen(uint16 port)
     // With no credentials set, the server runs in open mode (no Digest).
     // passwordless: Brew challenges for identity (ISSI) but accepts any password
     m_WsServer.SetPasswordless(true);
-    return m_WsServer.Open(port);
+    return m_WsServer.Open(port, g_Config.IsBrewTlsEnabled(),
+                           g_Config.GetBrewTlsCert(), g_Config.GetBrewTlsKey());
 }
 void CBrewProtocol::WsServerClose(void)             { m_WsServer.Close(); }
 bool CBrewProtocol::WsAcceptAndAuth(void)           { return false; }   // handled inside Poll()

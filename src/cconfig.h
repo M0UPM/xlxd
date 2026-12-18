@@ -65,6 +65,10 @@ public:
     bool IsJsonEnabled(void) const;
     const char *GetJsonBindIp(void) const;
     std::string GetJsonApiKey(void) const;
+    // Brew server: wss:// with this certificate and key, or plain ws://
+    bool IsBrewTlsEnabled(void) const;
+    std::string GetBrewTlsCert(void) const;
+    std::string GetBrewTlsKey(void) const;
 
     // live settings
     int GetVoiceTos(void) const                 { return m_VoiceTos; }
