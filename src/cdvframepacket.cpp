@@ -290,12 +290,28 @@ void CDvFramePacket::SetCodec2(const uint8 *codec2)
     m_bHasCodec2 = true;
 }
 
+void CDvFramePacket::SetImbe(const uint8 *imbe)
+{
+    ::memcpy(m_uiImbe, imbe, sizeof(m_uiImbe));
+    m_bHasImbe = true;
+}
+
+void CDvFramePacket::SetAcelp(const uint8 *acelp)
+{
+    ::memcpy(m_uiAcelp, acelp, sizeof(m_uiAcelp));
+    m_bHasAcelp = true;
+}
+
 void CDvFramePacket::ConformAvailableCodecs(uint32 mask)
 {
     m_bHasAmbe     = (mask & (1U << CODEC_AMBEPLUS))  != 0U;
     m_bHasAmbePlus = (mask & (1U << CODEC_AMBE2PLUS)) != 0U;
     m_bHasCodec2   = (mask & (1U << CODEC_CODEC2))    != 0U;
-    m_bHasImbe     = (mask & (1U << CODEC_IMBE))      != 0U;
+    // IMBE and ACELP are flagged per frame on the wire (XLX rev 4; ACELP is
+    // only on one frame in three), so keep what the parser set, but never
+    // trust them from a source that can't provide them
+    m_bHasImbe     = m_bHasImbe  && ((mask & (1U << CODEC_IMBE))  != 0U);
+    m_bHasAcelp    = m_bHasAcelp && ((mask & (1U << CODEC_ACELP)) != 0U);
 }
 
 

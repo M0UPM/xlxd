@@ -118,6 +118,8 @@ public:
     void SetDvData(uint8 *);
     void SetAmbe(uint8, uint8 *);
     void SetCodec2(const uint8 *);
+    void SetImbe(const uint8 *);
+    void SetAcelp(const uint8 *);
 
     // Reconcile the four Has-flags to reflect what the source actually
     // provides. mask is a bitmask of (1U << CODEC_*) values from the

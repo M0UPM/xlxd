@@ -22,7 +22,7 @@ The sources are published under GPL Licenses.
 - **DCS**: DCS Reflector Peering (peer-only, same AMBE+ codec as D-Star - no transcoding needed)
 - **M17**: Full M17 protocol support with Codec2 software transcoding
 - **TETRA**: Brew server for FlowStation/BlueStation TETRA base stations (ACELP software transcoding in AMBEd)
-- **XLX Interlink**: Protocol for linking reflectors (revision 3 with M17 Codec2 support)
+- **XLX Interlink**: Protocol for linking reflectors (revision 4: every mode, including M17, P25 and TETRA)
 
 ---
 
@@ -36,7 +36,11 @@ XLX reflectors can peer with each other to share voice traffic. The interlink pr
 |----------|-------------|-------------|-----------------|
 | 0/1 | < 2.2.0 | 27 bytes | D-Star AMBE only |
 | 2 | 2.2.0+ | 45 bytes | D-Star AMBE + DMR AMBE+ |
-| **3** | **2.6.0+** | **53 bytes** | **D-Star AMBE + DMR AMBE+ + M17 Codec2** |
+| 3 | 2.6.0+ | 53 bytes | D-Star AMBE + DMR AMBE+ + M17 Codec2 |
+| **4** | **2.8.0+** | **100 bytes** | **Rev 3 + P25 IMBE + TETRA ACELP** |
+
+The 2.8.0 threshold for revision 4 is provisional, until it is agreed for
+release.
 
 ### How Protocol Negotiation Works
 
@@ -44,7 +48,29 @@ When two XLX reflectors connect, they exchange version numbers. The sending refl
 
 - **Receiver < 2.2.0**: Receives 27-byte packets (D-Star only)
 - **Receiver 2.2.0 - 2.5.x**: Receives 45-byte packets (D-Star + DMR)
-- **Receiver 2.6.0+**: Receives 53-byte packets (D-Star + DMR + M17)
+- **Receiver 2.6.0 - 2.7.x**: Receives 53-byte packets (D-Star + DMR + M17)
+- **Receiver 2.8.0+**: Receives 100-byte packets (every mode: D-Star + DMR + M17 + P25 + TETRA)
+
+Each revision's packet starts with the previous one's, so an older peer simply
+gets the first part of the packet.
+
+### Revision 4: Every Mode, Transcoded at the Origin
+
+XLX transcodes where a call starts and sends every mode to its peers, so a peer
+doesn't need a transcoder of its own to serve its users. Revision 4 adds the two
+modes that were missing, P25 (IMBE) and TETRA (ACELP):
+
+- The reflector where a call starts adds IMBE and ACELP to every frame it sends
+  to a revision 4 peer. ACELP is produced for a call whenever a revision 4 peer
+  is linked to that module, even if no TETRA radio is connected locally.
+- P25 and TETRA users on the peer then hear the call with no transcoding there,
+  and same-mode calls (P25 to P25, TETRA to TETRA) pass straight through without
+  an extra vocoder hop.
+- A TETRA ACELP message is 60 ms, so ACELP is carried on one frame in three. A
+  flags byte says which of IMBE and ACELP each frame carries.
+- Calls arriving from an older peer (revision 3 or below) are transcoded
+  locally, as before, when a P25 client or a TETRA radio on the module needs a
+  mode the peer didn't send.
 
 ### Benefits of Protocol Revision 3
 
@@ -67,6 +93,12 @@ Revision 3 DV Frame Packet (53 bytes):
          └── Rev 0/1: 27 bytes ──┘                          │
          └────────── Rev 2: 45 bytes ───────────────────────┘
          └────────────── Rev 3: 53 bytes ───────────────────────────────┘
+
+Revision 4 DV Frame Packet (100 bytes) = Revision 3 (53) +
+┌──────────────────────────────────────────────────────────┐
+│ Flags (1)        │ IMBE (11)     │ ACELP (35)            │
+└──────────────────────────────────────────────────────────┘
+  Flags: bit 0 = IMBE present, bit 1 = ACELP present
 ```
 
 ### Example: Two v2.6.0+ Reflectors Linked

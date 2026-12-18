@@ -32,6 +32,8 @@
 #include "cdmriddirfile.h"
 #include "cdmriddirhttp.h"
 #include "ctranscoder.h"
+#include "cbrewprotocol.h"
+#include "cxlxclient.h"
 #include "cysfnodedirfile.h"
 #include "cysfnodedirhttp.h"
 #include "cnxdniddirfile.h"
@@ -257,6 +259,7 @@ CPacketStream *CReflector::OpenStream(CDvHeaderPacket *DvHeader, CClient *client
     uint8 inputCodec = CODEC_NONE;
     uint32 transcodeSourceCodecs = 0U;
     uint32 neededCodecs = 0U;
+    bool acelpWanted = false;
     bool opened = false;
     stream->Lock();
     if ( stream->Open(*DvHeader, client) )
@@ -281,6 +284,12 @@ CPacketStream *CReflector::OpenStream(CDvHeaderPacket *DvHeader, CClient *client
         // do them here before releasing for Phase 2.
         transcodeSourceCodecs = client->GetAvailableCodecs();
         neededCodecs          = GetNeededCodecsOnModule(module);
+        // TETRA audio is wanted for radios on this module and for rev 4
+        // XLX peers on it (they get every mode, transcoded here)
+        // (only for calls that start here: XLX never passes a peer's call on
+        // to other peers)
+        acelpWanted = ((neededCodecs & (1U << CODEC_ACELP)) != 0U) ||
+                      (!client->IsPeer() && HasRev4PeerOnModule(module));
         opened = true;
 
         if ( client->IsPeer() )
@@ -371,7 +380,7 @@ CPacketStream *CReflector::OpenStream(CDvHeaderPacket *DvHeader, CClient *client
     CCodecStream *codecStream = NULL;
     if ( transcodeInputCodec != CODEC_NONE )
     {
-        codecStream = g_Transcoder.GetStream(stream, transcodeInputCodec);
+        codecStream = g_Transcoder.GetStream(stream, transcodeInputCodec, acelpWanted);
     }
 
     // ----- Phase 3: attach the codec stream (stream lock only) -----
@@ -1241,7 +1250,28 @@ uint32 CReflector::GetNeededCodecsOnModule(char module) const
                 break;
         }
     }
+    // TETRA radios aren't reflector clients: the Brew server tracks them
+    if ( CBrewProtocol::HasSubscribersOnModule(module) )
+    {
+        needed |= (1U << CODEC_ACELP);
+    }
     return needed;
+}
+
+// A rev 4 XLX peer linked to this module (caller holds the Clients lock)
+bool CReflector::HasRev4PeerOnModule(char module) const
+{
+    for ( int i = 0; i < m_Clients.GetSize(); i++ )
+    {
+        const CClient *cl = const_cast<CClients &>(m_Clients).GetClient(i);
+        if ( (cl != NULL) && (cl->GetReflectorModule() == module) &&
+             (cl->GetProtocol() == PROTOCOL_XLX) &&
+             (cl->GetProtocolRevision() >= XLX_PROTOCOL_REVISION_4) )
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void CReflector::ReleaseStreamOwner(CClient *client)

@@ -96,6 +96,12 @@ public:
     // true while any TETRA subscriber is connected: the transcoder then
     // makes TETRA (ACELP) the 3rd output for D-Star/DMR calls instead of P25
     static bool HasSubscribers(void)        { return s_iNbSubscribers.load() > 0; }
+    // true when a TETRA radio is affiliated to the GSSI of this module
+    static bool HasSubscribersOnModule(char module)
+    {
+        return (module >= 'A') && (module <= 'Z') &&
+               ((s_uiModuleMask.load() >> (module - 'A')) & 1U);
+    }
 
     // constructor
     CBrewProtocol();
@@ -175,6 +181,8 @@ protected:
     mutable std::mutex              m_SubscribersMutex;
     // number of connected subscribers, readable without a protocol instance
     static std::atomic<int>         s_iNbSubscribers;
+    static std::atomic<uint32_t>    s_uiModuleMask;     // bit n = a subscriber is affiliated to module 'A'+n
+    void UpdateModuleMask(void);                        // call with m_SubscribersMutex held
     std::vector<CBrewSubscriber>    m_Subscribers;
 
     // server protocol version advertised

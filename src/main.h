@@ -44,8 +44,17 @@
 
 // version -----------------------------------------------------
 #define VERSION_MAJOR                   2
-#define VERSION_MINOR                   7
-#define VERSION_REVISION                2
+#define VERSION_MINOR                   8
+#define VERSION_REVISION                0
+
+// XLX interlink protocol revision 4 (rev 3 + P25 IMBE + TETRA ACELP) is
+// spoken to peers reporting this version or later. The revision is picked
+// from the peer's version number, so this must be a version that only
+// rev-4-capable xlxd builds report. PROVISIONAL: to be agreed with
+// MW0MWZ / LX3JL before release.
+#define XLX_REV4_MIN_MAJOR              2
+#define XLX_REV4_MIN_MINOR              8
+#define XLX_REV4_MIN_REVISION           0
 
 // global ------------------------------------------------------
 #define RUN_AS_DAEMON

@@ -222,7 +222,7 @@ void CTranscoder::Task(void)
 ////////////////////////////////////////////////////////////////////////////////////////
 // manage streams
 
-CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecIn)
+CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecIn, bool bAcelp)
 {
     CBuffer     Buffer;
 
@@ -241,18 +241,19 @@ CCodecStream *CTranscoder::GetStream(CPacketStream *PacketStream, uint8 uiCodecI
             switch ( uiCodecIn )
             {
                 // For D-Star/DMR sources TETRA (ACELP) is asked for as a fourth
-                // output while any TETRA subscriber is connected, beside P25.
+                // output, beside P25, when the module needs it: a TETRA radio is
+                // affiliated to it, or a rev 4 XLX peer is linked to it.
                 case CODEC_AMBEPLUS:    // D-Star -> DMR + M17 + P25 (+ TETRA)
                     uiCodecOut1 = CODEC_AMBE2PLUS;
                     uiCodecOut2 = CODEC_CODEC2;
                     uiCodecOut3 = CODEC_IMBE;
-                    uiCodecOut4 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_NONE;
+                    uiCodecOut4 = bAcelp ? CODEC_ACELP : CODEC_NONE;
                     break;
                 case CODEC_AMBE2PLUS:   // DMR -> D-Star + M17 + P25 (+ TETRA)
                     uiCodecOut1 = CODEC_AMBEPLUS;
                     uiCodecOut2 = CODEC_CODEC2;
                     uiCodecOut3 = CODEC_IMBE;
-                    uiCodecOut4 = CBrewProtocol::HasSubscribers() ? CODEC_ACELP : CODEC_NONE;
+                    uiCodecOut4 = bAcelp ? CODEC_ACELP : CODEC_NONE;
                     break;
                 case CODEC_CODEC2:      // M17 -> D-Star + DMR + P25
                     uiCodecOut1 = CODEC_AMBEPLUS;

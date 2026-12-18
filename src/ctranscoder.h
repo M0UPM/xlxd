@@ -66,7 +66,8 @@ public:
     bool IsConnected(void) const        { return m_bConnected.load(); }
     
     // manage streams
-    CCodecStream *GetStream(CPacketStream *, uint8);
+    // bAcelp: also ask for TETRA ACELP (radios on the module, or rev 4 XLX peers)
+    CCodecStream *GetStream(CPacketStream *, uint8, bool bAcelp = false);
     void ReleaseStream(CCodecStream *);
     
     // task

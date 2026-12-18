@@ -30,6 +30,7 @@
 #include <random>
 
 std::atomic<int> CBrewProtocol::s_iNbSubscribers(0);
+std::atomic<uint32_t> CBrewProtocol::s_uiModuleMask(0);
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
@@ -217,6 +218,7 @@ void CBrewProtocol::OnSubscriberIn(uint8 type, const CBuffer &buf, const CIp &ip
                 std::cout << "[Brew] " << issi << " deaffiliated GSSI " << gssi << std::endl;
             }
         }
+        UpdateModuleMask();
         break;
     }
     default: break;
@@ -513,9 +515,24 @@ void CBrewProtocol::RemoveSubscriber(const CIp &ip)
         {
             m_Subscribers.erase(m_Subscribers.begin() + i);
             s_iNbSubscribers = (int)m_Subscribers.size();
+            UpdateModuleMask();
             return;
         }
     }
+}
+
+// Which modules have a TETRA radio affiliated, for the transcoder to know
+// where TETRA audio is needed. Caller holds m_SubscribersMutex.
+void CBrewProtocol::UpdateModuleMask(void)
+{
+    uint32_t mask = 0;
+    for ( size_t i = 0; i < m_Subscribers.size(); i++ )
+        for ( size_t g = 0; g < m_Subscribers[i].m_Groups.size(); g++ )
+        {
+            char mod = DmrDstIdToModule(m_Subscribers[i].m_Groups[g]);
+            if ( (mod >= 'A') && (mod <= 'Z') ) mask |= (1U << (mod - 'A'));
+        }
+    s_uiModuleMask = mask;
 }
 
 bool CBrewProtocol::IsAffiliated(const CIp &ip, uint32 gssi)

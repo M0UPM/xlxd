@@ -139,6 +139,7 @@ void CXlxProtocol::Task(void)
                     case XLX_PROTOCOL_REVISION_1:
                     case XLX_PROTOCOL_REVISION_2:
                     case XLX_PROTOCOL_REVISION_3:
+                    case XLX_PROTOCOL_REVISION_4:
                         // acknowledge the request
                         EncodeConnectAckPacket(&Buffer, Modules);
                         m_Socket.Send(Buffer, Ip);
@@ -284,11 +285,16 @@ void CXlxProtocol::HandleQueue(void)
             CBuffer buffer;
             if ( EncodeDvPacket(*packet, &buffer) )
             {
-                // encode revision dependent versions
+                // encode revision dependent versions. Each revision's frame
+                // starts with the previous one's, so older peers get a
+                // truncated copy of the full rev 4 frame.
+                CBuffer bufferRev3 = buffer;
                 CBuffer bufferRev2 = buffer;
                 CBuffer bufferLegacy = buffer;
-                if ( packet->IsDvFrame() && (buffer.size() == XLX_DVFRAME_SIZE_REV3) )
+                if ( packet->IsDvFrame() && (buffer.size() == XLX_DVFRAME_SIZE_REV4) )
                 {
+                    // Rev 3: D-Star + DMR + Codec2, no IMBE/ACELP
+                    bufferRev3.resize(XLX_DVFRAME_SIZE_REV3);
                     // Rev 2: D-Star + DMR, no Codec2
                     bufferRev2.resize(XLX_DVFRAME_SIZE_REV2);
                     // Rev 0/1: D-Star only
@@ -314,6 +320,9 @@ void CXlxProtocol::HandleQueue(void)
                                 m_Socket.SendVoice(bufferRev2, client->GetIp());
                                 break;
                             case XLX_PROTOCOL_REVISION_3:
+                                m_Socket.SendVoice(bufferRev3, client->GetIp());
+                                break;
+                            case XLX_PROTOCOL_REVISION_4:
                             default:
                                 m_Socket.SendVoice(buffer, client->GetIp());
                                 break;
@@ -703,9 +712,9 @@ CDvFramePacket *CXlxProtocol::IsValidDvFramePacket(const CBuffer &Buffer)
     // base class first (protocol revision 1 and lower)
     dvframe = CDextraProtocol::IsValidDvFramePacket(Buffer);
 
-    // otherwise try protocol revision 3 (with Codec2)
+    // otherwise try protocol revision 3 (with Codec2) or 4 (rev 3 + IMBE + ACELP)
     if ( (dvframe == NULL) &&
-         (Buffer.size() == XLX_DVFRAME_SIZE_REV3) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
+         ((Buffer.size() == XLX_DVFRAME_SIZE_REV3) || (Buffer.size() == XLX_DVFRAME_SIZE_REV4)) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
          (Buffer.data()[4] == 0x20) && (Buffer.data()[8] == 0x20) &&
          ((Buffer.data()[14] & 0x40) == 0) )
     {
@@ -720,6 +729,11 @@ CDvFramePacket *CXlxProtocol::IsValidDvFramePacket(const CBuffer &Buffer)
 
         // set Codec2 data (bytes 45-52)
         dvframe->SetCodec2(&(Buffer.data()[XLX_DVFRAME_SIZE_REV2]));
+        // P25 IMBE and TETRA ACELP (revision 4)
+        if ( Buffer.size() == XLX_DVFRAME_SIZE_REV4 )
+        {
+            ReadRev4Tail(Buffer, dvframe);
+        }
 
         // check validity of packet
         if ( !dvframe->IsValid() )
@@ -762,9 +776,9 @@ CDvLastFramePacket *CXlxProtocol::IsValidDvLastFramePacket(const CBuffer &Buffer
     // base class first (protocol revision 1 and lower)
     dvframe = CDextraProtocol::IsValidDvLastFramePacket(Buffer);
 
-    // otherwise try protocol revision 3 (with Codec2)
+    // otherwise try protocol revision 3 (with Codec2) or 4 (rev 3 + IMBE + ACELP)
     if ( (dvframe == NULL) &&
-         (Buffer.size() == XLX_DVFRAME_SIZE_REV3) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
+         ((Buffer.size() == XLX_DVFRAME_SIZE_REV3) || (Buffer.size() == XLX_DVFRAME_SIZE_REV4)) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
          (Buffer.data()[4] == 0x20) && (Buffer.data()[8] == 0x20) &&
          ((Buffer.data()[14] & 0x40) != 0) )
     {
@@ -779,6 +793,11 @@ CDvLastFramePacket *CXlxProtocol::IsValidDvLastFramePacket(const CBuffer &Buffer
 
         // set Codec2 data (bytes 45-52)
         dvframe->SetCodec2(&(Buffer.data()[XLX_DVFRAME_SIZE_REV2]));
+        // P25 IMBE and TETRA ACELP (revision 4)
+        if ( Buffer.size() == XLX_DVFRAME_SIZE_REV4 )
+        {
+            ReadRev4Tail(Buffer, dvframe);
+        }
 
         // check validity of packet
         if ( !dvframe->IsValid() )
@@ -882,6 +901,27 @@ void CXlxProtocol::EncodeConnectNackPacket(CBuffer *Buffer)
     Buffer->Append((uint8)0);
 }
 
+// Revision 4 tail: flags, then IMBE and ACELP slots (zeros when absent).
+void CXlxProtocol::AppendRev4Tail(const CDvFramePacket &Packet, CBuffer *Buffer)
+{
+    static const uint8 zeros[ACELP_SIZE] = { 0 };
+    uint8 flags = 0;
+    if ( Packet.HasImbeData() )  flags |= XLX_REV4_FLAG_IMBE;
+    if ( Packet.HasAcelpData() ) flags |= XLX_REV4_FLAG_ACELP;
+    Buffer->Append(flags);
+    Buffer->Append(Packet.HasImbeData() ? (uint8 *)Packet.GetImbe() : (uint8 *)zeros, IMBE_SIZE);
+    Buffer->Append(Packet.HasAcelpData() ? (uint8 *)Packet.GetAcelp() : (uint8 *)zeros, ACELP_SIZE);
+}
+
+// Revision 4 tail on a received frame: copy the slots the flags say are there.
+void CXlxProtocol::ReadRev4Tail(const CBuffer &Buffer, CDvFramePacket *Frame)
+{
+    const uint8 *t = Buffer.data() + XLX_DVFRAME_SIZE_REV3;
+    uint8 flags = t[0];
+    if ( flags & XLX_REV4_FLAG_IMBE )  Frame->SetImbe(t + 1);
+    if ( flags & XLX_REV4_FLAG_ACELP ) Frame->SetAcelp(t + 1 + IMBE_SIZE);
+}
+
 bool CXlxProtocol::EncodeDvFramePacket(const CDvFramePacket &Packet, CBuffer *Buffer) const
 {
     uint8 tag[] = { 'D','S','V','T',0x20,0x00,0x00,0x00,0x20,0x00,0x01,0x02 };
@@ -899,6 +939,9 @@ bool CXlxProtocol::EncodeDvFramePacket(const CDvFramePacket &Packet, CBuffer *Bu
 
     // Codec2 for M17 (revision 3)
     Buffer->Append((uint8 *)Packet.GetCodec2(), CODEC2_SIZE);
+
+    // IMBE for P25 and ACELP for TETRA (revision 4)
+    AppendRev4Tail(Packet, Buffer);
 
     return true;
 
@@ -932,6 +975,9 @@ bool CXlxProtocol::EncodeDvLastFramePacket(const CDvLastFramePacket &Packet, CBu
     {
         Buffer->Append(codec2_silence, CODEC2_SIZE);
     }
+
+    // IMBE for P25 and ACELP for TETRA (revision 4)
+    AppendRev4Tail(Packet, Buffer);
 
     return true;
 }

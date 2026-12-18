@@ -93,7 +93,11 @@ int CXlxPeer::GetProtocolRevision(const CVersion &version)
 {
     int protrev = XLX_PROTOCOL_REVISION_0;
 
-    if ( version.IsEqualOrHigherTo(CVersion(2,6,0)) )
+    if ( version.IsEqualOrHigherTo(CVersion(XLX_REV4_MIN_MAJOR,XLX_REV4_MIN_MINOR,XLX_REV4_MIN_REVISION)) )
+    {
+        protrev = XLX_PROTOCOL_REVISION_4;
+    }
+    else if ( version.IsEqualOrHigherTo(CVersion(2,6,0)) )
     {
         protrev = XLX_PROTOCOL_REVISION_3;
     }

@@ -84,6 +84,10 @@ protected:
     bool EncodeDvFramePacket(const CDvFramePacket &, CBuffer *) const;
     bool EncodeDvLastFramePacket(const CDvLastFramePacket &, CBuffer *) const;
     
+    // revision 4 tail (IMBE + ACELP) after the rev 3 frame
+    static void AppendRev4Tail(const CDvFramePacket &, CBuffer *);
+    static void ReadRev4Tail(const CBuffer &, CDvFramePacket *);
+
     // protocol revision helper
     int GetConnectingPeerProtocolRevision(const CCallsign &, const CVersion &);
     CPeer *CreateNewPeer(const CCallsign &, const CIp &, char *, const CVersion &);

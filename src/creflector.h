@@ -93,6 +93,7 @@ public:
     // the module; IMBE iff there is at least one P25 client.
     // Caller MUST hold the Clients lock.
     uint32 GetNeededCodecsOnModule(char module) const;
+    bool HasRev4PeerOnModule(char module) const;
 
     // late entry support
     bool TryLateEntry(CDvHeaderPacket *, CClient *);

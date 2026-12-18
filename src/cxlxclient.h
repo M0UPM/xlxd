@@ -36,14 +36,22 @@
 #define XLX_PROTOCOL_REVISION_1      1       // AMBE only, revised connect mechanism
 #define XLX_PROTOCOL_REVISION_2      2       // Transcoded AMBE+AMBE2 interlink
 #define XLX_PROTOCOL_REVISION_3      3       // AMBE+AMBE2+Codec2 interlink (M17 support)
+#define XLX_PROTOCOL_REVISION_4      4       // + IMBE + ACELP interlink (P25 + TETRA support)
 
 // DV Frame packet sizes per protocol revision
 // Rev 0/1: DSVT(12) + StreamID(2) + PacketID(1) + AMBE(9) + DVData(3) = 27 bytes
 // Rev 2:   Rev0/1(27) + DMR_PacketID(1) + DMR_SubID(1) + AMBE+(9) + DVSync(7) = 45 bytes
 // Rev 3:   Rev2(45) + Codec2(8) = 53 bytes
+// Rev 4:   Rev3(53) + Flags(1) + IMBE(11) + ACELP(35) = 100 bytes
+//          Flags: bit 0 = IMBE present, bit 1 = ACELP present. One TETRA
+//          ACELP message is 60 ms, so ACELP is present on one frame in three.
+//          Rev 4 starts with rev 3, so a rev 3 peer gets the first 53 bytes.
 #define XLX_DVFRAME_SIZE_REV01       27      // D-Star AMBE only
 #define XLX_DVFRAME_SIZE_REV2        45      // D-Star AMBE + DMR AMBE+
 #define XLX_DVFRAME_SIZE_REV3        53      // D-Star AMBE + DMR AMBE+ + M17 Codec2
+#define XLX_DVFRAME_SIZE_REV4        100     // rev 3 + flags + P25 IMBE + TETRA ACELP
+#define XLX_REV4_FLAG_IMBE           0x01
+#define XLX_REV4_FLAG_ACELP          0x02
 
 
 ////////////////////////////////////////////////////////////////////////////////////////

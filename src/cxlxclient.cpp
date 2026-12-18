@@ -63,6 +63,7 @@ int CXlxClient::GetCodec(void) const
             break;
         case XLX_PROTOCOL_REVISION_2:
         case XLX_PROTOCOL_REVISION_3:
+        case XLX_PROTOCOL_REVISION_4:
             codec = CODEC_NONE;
             break;
     }
@@ -73,8 +74,10 @@ int CXlxClient::GetCodec(void) const
 //   rev 0/1: AMBE+ only
 //   rev 2  : AMBE+ + AMBE+2 (D-Star + DMR)
 //   rev 3  : AMBE+ + AMBE+2 + Codec2 (D-Star + DMR + M17)
-// No XLX rev carries IMBE — P25 audio on cross-XLX flows must be
-// transcoded locally on the receiving side via AMBEd. The
+//   rev 4  : rev 3 + IMBE + ACELP (+ P25 + TETRA)
+// Before rev 4 no XLX rev carried IMBE or ACELP, so P25/TETRA audio on
+// cross-XLX flows had to be transcoded locally on the receiving side via
+// AMBEd. Rev 4 peers send every mode, transcoded at the origin. The
 // available-codecs bitmask is read by CReflector::OpenStream to
 // compute what's missing vs what's needed on the target module and
 // decide whether to engage the local transcoder.
@@ -90,6 +93,9 @@ uint32 CXlxClient::GetAvailableCodecs(void) const
             return (1U << CODEC_AMBEPLUS) | (1U << CODEC_AMBE2PLUS);
         case XLX_PROTOCOL_REVISION_3:
             return (1U << CODEC_AMBEPLUS) | (1U << CODEC_AMBE2PLUS) | (1U << CODEC_CODEC2);
+        case XLX_PROTOCOL_REVISION_4:
+            return (1U << CODEC_AMBEPLUS) | (1U << CODEC_AMBE2PLUS) | (1U << CODEC_CODEC2) |
+                   (1U << CODEC_IMBE) | (1U << CODEC_ACELP);
     }
 }
 
