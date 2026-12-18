@@ -56,6 +56,7 @@ public:
     // AMBEd's IP or hostname from xlxd.ini, looked up when it changes.
     // Called from the main thread only, at start-up and after each reload.
     void SetServer(const std::string &);
+    void Relookup(const std::string &);
 
     // locks
     void Lock(void)                     { m_Mutex.lock(); }

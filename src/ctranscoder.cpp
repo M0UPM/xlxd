@@ -474,6 +474,12 @@ void CTranscoder::SetServer(const std::string &server)
     // once, and one that won't resolve isn't tried again until it changes
     if ( server == m_Server )
     {
+        // a dynamic DNS name can move while we run: once AMBEd stops
+        // answering (or the name never resolved), look it up again
+        if ( !server.empty() && !m_bConnected )
+        {
+            Relookup(server);
+        }
         return;
     }
     std::string oldServer = m_Server;
@@ -548,6 +554,45 @@ void CTranscoder::SetServer(const std::string &server)
             m_bKeepaliveNow = true;
         }
     }
+}
+
+// the setting is unchanged but AMBEd is lost: a hostname may now point
+// somewhere else, so look it up again and switch if it has moved
+void CTranscoder::Relookup(const std::string &server)
+{
+    struct in_addr addr;
+    if ( ::inet_pton(AF_INET, server.c_str(), &addr) == 1 )
+    {
+        return;
+    }
+    CIp ip;
+    if ( !Resolve(server, &ip) )
+    {
+        return;
+    }
+    CIp oldIp;
+    bool hadIp = GetIp(&oldIp);
+    if ( hadIp && (oldIp == ip) )
+    {
+        return;
+    }
+    if ( m_bSocketOpen && !(LocalIpFor(ip) == m_LocalIp) )
+    {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_IpMutex);
+        m_Ip = ip;
+        m_bHaveIp = true;
+    }
+    // one address per statement, CIp's text is a shared buffer
+    std::cout << "Transcoder: " << server << " moved to " << ip;
+    if ( hadIp )
+    {
+        std::cout << ", was " << oldIp;
+    }
+    std::cout << std::endl;
+    m_bKeepaliveNow = true;
 }
 
 bool CTranscoder::GetIp(CIp *ip) const
